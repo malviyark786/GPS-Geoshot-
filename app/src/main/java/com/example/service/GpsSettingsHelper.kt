@@ -22,16 +22,22 @@ object GpsSettingsHelper {
             ?: return false
         if (!LocationManagerCompat.isLocationEnabled(locationManager)) return false
 
-        val hasGpsProvider = runCatching {
-            locationManager.allProviders.contains(LocationManager.GPS_PROVIDER)
-        }.getOrDefault(true)
+        val gpsEnabled = runCatching {
+            locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        }.getOrDefault(false)
+        if (gpsEnabled) return true
 
-        return if (hasGpsProvider) {
-            runCatching { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) }
-                .getOrDefault(false)
+        val networkEnabled = runCatching {
+            locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }.getOrDefault(false)
+        if (networkEnabled) return true
+
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching {
+                locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER)
+            }.getOrDefault(false)
         } else {
-            runCatching { locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }
-                .getOrDefault(false)
+            false
         }
     }
 

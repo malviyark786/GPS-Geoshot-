@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
 
 enum class StampStyle(val label: String, val subtitle: String) {
     FIELD_CARD("Field Overlay", "Seamless photo overlay with compass"),
-    SURVEY_STRIP("Survey Overlay", "Full-width technical photo overlay"),
+    SURVEY_STRIP("Banner Overlay", "Full-width technical photo overlay"),
     MINIMAL_HUD("Minimal HUD", "Clean floating photo typography"),
     EXPEDITION_BADGE("Expedition", "Compact bottom-left photo overlay"),
 }
@@ -44,19 +44,6 @@ enum class CameraFlashMode(val label: String) {
         ON -> OFF
         OFF -> AUTO
     }
-}
-
-enum class SurveyLookupStatus {
-    IDLE,
-    LOOKING_UP,
-    FOUND,
-    NOT_AVAILABLE,
-}
-
-enum class SurveySearchRadius(val meters: Int, val label: String) {
-    TIGHT(35, "35 m"),
-    MEDIUM(100, "100 m"),
-    WIDE(250, "250 m"),
 }
 
 enum class GpsSignalQuality(val filledBars: Int) {
@@ -102,15 +89,7 @@ data class StampConfig(
     val showAccuracy: Boolean = true,
     val showTimestamp: Boolean = true,
     val timestampFormat: TimestampFormat = TimestampFormat.FULL_DAY_TZ,
-    val showSurveyNumber: Boolean = true,
-    val autoFetchSurveyNumber: Boolean = true,
-    val surveyNumber: String = "",
-    val surveySubDivision: String = "",
-    val surveyVillageOverride: String = "",
-    val surveySearchRadius: SurveySearchRadius = SurveySearchRadius.MEDIUM,
-    val includePlotRefFallback: Boolean = true,
     val showRevenueDetails: Boolean = true,
-    val customGisEndpoint: String = "",
     val showCustomTag: Boolean = false,
     val customTag: String = "",
 )
@@ -131,51 +110,15 @@ data class GpsTelemetry(
     val postalCode: String = "",
     val countryName: String = "",
     val plusCode: String = "",
-    val autoSurveyNumber: String = "",
-    val autoSurveyKind: String = "",
-    val autoSurveySource: String = "",
-    val surveyMethodsSummary: String = "",
-    val surveyLookupStatus: SurveyLookupStatus = SurveyLookupStatus.IDLE,
     val timestampMillis: Long = System.currentTimeMillis(),
 ) {
     val hasFix: Boolean
         get() = latitude != null && longitude != null
 }
 
-fun resolveEffectiveSurveyNumber(telemetry: GpsTelemetry, config: StampConfig): String {
-    if (!config.showSurveyNumber) return ""
-    val manual = config.surveyNumber.trim()
-    val subDiv = config.surveySubDivision.trim()
-    if (manual.isNotEmpty()) {
-        return if (subDiv.isNotEmpty() && !manual.contains("/")) {
-            "$manual/$subDiv"
-        } else {
-            manual
-        }
-    }
-    if (config.autoFetchSurveyNumber && telemetry.autoSurveyNumber.isNotBlank()) {
-        val autoVal = telemetry.autoSurveyNumber.trim()
-        return if (subDiv.isNotEmpty() && !autoVal.contains("/")) {
-            "$autoVal/$subDiv"
-        } else {
-            autoVal
-        }
-    }
-    return ""
-}
-
-fun resolveSurveyLabelPrefix(telemetry: GpsTelemetry, config: StampConfig): String {
-    if (config.surveyNumber.isNotBlank()) return "SURVEY NO"
-    return when (telemetry.autoSurveyKind.uppercase(Locale.US)) {
-        "PLOT_REF", "PLOT / REF" -> "PLOT / REF"
-        "PARCEL" -> "PARCEL NO"
-        else -> "SURVEY NO"
-    }
-}
-
 fun buildRevenueSummaryLine(telemetry: GpsTelemetry, config: StampConfig): String {
     if (!config.showRevenueDetails) return ""
-    val village = config.surveyVillageOverride.trim().ifEmpty { telemetry.villageOrWard.trim() }
+    val village = telemetry.villageOrWard.trim()
     val parts = buildList {
         if (village.isNotEmpty()) add(village)
         if (telemetry.talukOrSubDistrict.isNotBlank() &&
@@ -193,8 +136,8 @@ fun buildRevenueSummaryLine(telemetry: GpsTelemetry, config: StampConfig): Strin
     val areaText = parts.joinToString(", ")
     val plus = telemetry.plusCode.trim()
     return when {
-        areaText.isNotEmpty() && plus.isNotEmpty() -> "REV: $areaText  •  $plus"
-        areaText.isNotEmpty() -> "REV: $areaText"
+        areaText.isNotEmpty() && plus.isNotEmpty() -> "AREA: $areaText  •  $plus"
+        areaText.isNotEmpty() -> "AREA: $areaText"
         plus.isNotEmpty() -> "PLUS CODE: $plus"
         else -> ""
     }
@@ -370,6 +313,11 @@ object GeoFormatters {
 
     fun formatShortDate(millis: Long): String {
         return getCachedFormatter("MMM dd, HH:mm", Locale.getDefault(), TimeZone.getDefault())
+            .format(Date(millis))
+    }
+
+    fun formatHeaderDate(millis: Long): String {
+        return getCachedFormatter("EEE, dd MMM yyyy", Locale.getDefault(), TimeZone.getDefault())
             .format(Date(millis))
     }
 

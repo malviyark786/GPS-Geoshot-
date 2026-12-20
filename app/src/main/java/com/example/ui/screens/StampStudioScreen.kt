@@ -27,20 +27,32 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Grid3x3
 import androidx.compose.material.icons.rounded.Height
-import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.PinDrop
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Tag
-import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +62,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -73,26 +86,38 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.ads.AdMobTestDeviceHelper
 import com.example.data.CoordinateFormat
 import com.example.data.GeoFormatters
 import com.example.data.GpsTelemetry
 import com.example.data.StampConfig
 import com.example.data.StampStyle
-import com.example.data.SurveySearchRadius
 import com.example.data.TimestampFormat
 import com.example.data.UnitSystem
+import com.example.firebase.CloudSyncUiState
 import com.example.ui.components.LiveStampOverlay
+import com.example.ui.components.MonetizationAndPrivacySettingsSection
 import com.example.ui.theme.LocalGeoLensColors
 import com.example.viewmodel.GeoLensViewModel
 
 @Composable
 fun StampStudioScreen(
     viewModel: GeoLensViewModel,
+    isSignedIn: Boolean = true,
+    isConnectingGoogle: Boolean = false,
+    isDeletingAccount: Boolean = false,
+    userDisplayName: String = "",
+    userEmail: String = "",
+    onSignInWithGoogle: () -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onDeleteAccount: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val config by viewModel.stampConfig.collectAsStateWithLifecycle()
+    val cameraControls by viewModel.cameraControls.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val isManualSyncing by viewModel.isManualSyncing.collectAsStateWithLifecycle()
+    val headerDate = remember { GeoFormatters.formatHeaderDate(System.currentTimeMillis()) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -129,13 +154,19 @@ fun StampStudioScreen(
         ) {
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Header
+            // Header with Date stamp right below GPS GeoShot app name
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = stringResource(R.string.app_name).uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.primary,
                 )
+                Text(
+                    text = headerDate,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = stringResource(R.string.studio_title),
                     style = MaterialTheme.typography.headlineMedium,
@@ -152,6 +183,74 @@ fun StampStudioScreen(
             LiveStampStudioPreviewSection(
                 viewModel = viewModel,
                 config = config,
+            )
+
+            // Camera Framing & Smooth Capture Controls
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.studio_camera_section).uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                        ToggleRow(
+                            icon = Icons.Rounded.Grid3x3,
+                            title = stringResource(R.string.studio_grid_3x3_title),
+                            subtitle = stringResource(R.string.studio_grid_3x3_subtitle),
+                            checked = cameraControls.showGrid,
+                            onCheckedChange = viewModel::setShowGrid,
+                            testTag = "toggle_camera_grid_3x3",
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        ToggleRow(
+                            icon = Icons.Rounded.Straighten,
+                            title = stringResource(R.string.studio_level_title),
+                            subtitle = stringResource(R.string.studio_level_subtitle),
+                            checked = cameraControls.showHorizonLevel,
+                            onCheckedChange = viewModel::setShowHorizonLevel,
+                            testTag = "toggle_camera_horizon_level",
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        ToggleRow(
+                            icon = Icons.Rounded.Vibration,
+                            title = stringResource(R.string.studio_haptics_title),
+                            subtitle = stringResource(R.string.studio_haptics_subtitle),
+                            checked = cameraControls.hapticFeedbackEnabled,
+                            onCheckedChange = viewModel::setHapticFeedbackEnabled,
+                            testTag = "toggle_haptic_feedback",
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        ToggleRow(
+                            icon = Icons.Rounded.PhotoSizeSelectLarge,
+                            title = stringResource(R.string.studio_auto_preview_title),
+                            subtitle = stringResource(R.string.studio_auto_preview_subtitle),
+                            checked = cameraControls.autoPreviewAfterCapture,
+                            onCheckedChange = viewModel::setAutoPreviewAfterCapture,
+                            testTag = "toggle_auto_preview_capture",
+                        )
+                    }
+                }
+            }
+
+            // Cloud Sync & Account Card
+            CloudSyncAccountCard(
+                isSignedIn = isSignedIn,
+                isConnectingGoogle = isConnectingGoogle,
+                isDeletingAccount = isDeletingAccount,
+                userDisplayName = userDisplayName,
+                userEmail = userEmail,
+                cloudSyncState = cloudSyncState,
+                isManualSyncing = isManualSyncing,
+                onSignInWithGoogle = onSignInWithGoogle,
+                onSyncNow = viewModel::syncAllToCloud,
+                onSignOut = onSignOut,
+                onDeleteAccount = onDeleteAccount,
             )
 
             // Stamp Style Selector
@@ -314,141 +413,9 @@ fun StampStudioScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                         ToggleRow(
-                            icon = Icons.Rounded.Tag,
-                            title = stringResource(R.string.survey_number_label),
-                            subtitle = stringResource(R.string.survey_number_subtitle),
-                            checked = config.showSurveyNumber,
-                            onCheckedChange = viewModel::setShowSurveyNumber,
-                            testTag = "toggle_survey_number",
-                        )
-                        if (config.showSurveyNumber) {
-                            ToggleRow(
-                                icon = Icons.Rounded.Public,
-                                title = "Auto-Fetch Online Survey No.",
-                                subtitle = "Queries BigDataCloud, Nominatim, Photon, Bhuvan State WMS, OSM Overpass & Custom GIS",
-                                checked = config.autoFetchSurveyNumber,
-                                onCheckedChange = viewModel::setAutoFetchSurveyNumber,
-                                testTag = "toggle_auto_survey_number",
-                            )
-                            if (config.autoFetchSurveyNumber) {
-                                Column(
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "GIS Search Radius",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        SurveySearchRadius.entries.forEach { radius ->
-                                            SegmentedOptionChip(
-                                                label = radius.label,
-                                                selected = config.surveySearchRadius == radius,
-                                                onClick = { viewModel.setSurveySearchRadius(radius) },
-                                                testTag = "survey_radius_${radius.name.lowercase()}",
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                    }
-                                }
-                                ToggleRow(
-                                    icon = Icons.Rounded.TravelExplore,
-                                    title = "Plot / House Ref Fallback",
-                                    subtitle = "Uses nearby mapped plot or parcel ref when official survey number is unavailable",
-                                    checked = config.includePlotRefFallback,
-                                    onCheckedChange = viewModel::setIncludePlotRefFallback,
-                                    testTag = "toggle_plot_ref_fallback",
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp, bottom = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = config.surveyNumber,
-                                    onValueChange = viewModel::setSurveyNumber,
-                                    modifier = Modifier
-                                        .weight(1.4f)
-                                        .testTag("studio_survey_number_input"),
-                                    label = {
-                                        Text(
-                                            if (config.autoFetchSurveyNumber) {
-                                                "Manual Survey No."
-                                            } else {
-                                                stringResource(R.string.survey_number_label)
-                                            },
-                                        )
-                                    },
-                                    placeholder = {
-                                        Text(stringResource(R.string.survey_number_placeholder))
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    ),
-                                )
-                                OutlinedTextField(
-                                    value = config.surveySubDivision,
-                                    onValueChange = viewModel::setSurveySubDivision,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("studio_survey_subdiv_input"),
-                                    label = { Text("Hissa / Sub") },
-                                    placeholder = { Text("2B") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    ),
-                                )
-                            }
-                            OutlinedTextField(
-                                value = config.surveyVillageOverride,
-                                onValueChange = viewModel::setSurveyVillageOverride,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
-                                    .testTag("studio_village_override_input"),
-                                label = { Text("Village / Revenue Area Override (optional)") },
-                                placeholder = { Text("Auto-filled from GPS") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                            )
-                            OutlinedTextField(
-                                value = config.customGisEndpoint,
-                                onValueChange = viewModel::setCustomGisEndpoint,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 12.dp)
-                                    .testTag("studio_custom_gis_input"),
-                                label = { Text("Custom State GIS URL (WMS / ArcGIS, optional)") },
-                                placeholder = { Text("https://.../MapServer or WMS URL") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        ToggleRow(
                             icon = Icons.Rounded.Layers,
-                            title = "Overlap Revenue Area & Plus Code",
-                            subtitle = "Stamps Village, Taluk, District and offline Plus Code on photo",
+                            title = "Locality & Plus Code",
+                            subtitle = "Stamps local area, district, and offline Plus Code on photo",
                             checked = config.showRevenueDetails,
                             onCheckedChange = viewModel::setShowRevenueDetails,
                             testTag = "toggle_revenue_details",
@@ -502,7 +469,7 @@ fun StampStudioScreen(
                         ToggleRow(
                             icon = Icons.Rounded.Schedule,
                             title = "Date & Timestamp",
-                            subtitle = "Overlays current date and exact time on photos",
+                            subtitle = "Displays current date & time right below GPS GeoShot",
                             checked = config.showTimestamp,
                             onCheckedChange = viewModel::setShowTimestamp,
                             testTag = "toggle_timestamp",
@@ -571,7 +538,7 @@ fun StampStudioScreen(
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         ToggleRow(
-                            icon = Icons.Rounded.Label,
+                            icon = Icons.AutoMirrored.Rounded.Label,
                             title = "Custom Project Tag",
                             subtitle = "Stamp a site or expedition header",
                             checked = config.showCustomTag,
@@ -603,91 +570,283 @@ fun StampStudioScreen(
                 }
             }
 
-            // AdMob Test Device Protection Card
-            val context = LocalContext.current
-            val deviceTestId = remember(context) {
-                AdMobTestDeviceHelper.computeDeviceTestId(context).orEmpty()
-            }
-            var testDeviceEnabled by remember(context) {
-                mutableStateOf(AdMobTestDeviceHelper.isThisDeviceMarkedAsTest(context))
-            }
+            // Monetization, Rewarded Perks, GeoShot Premium (Coming Soon), Privacy Policy & AdMob 5-Format Diagnostics
+            MonetizationAndPrivacySettingsSection()
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "ADMOB TEST DEVICE PROTECTION",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Surface(
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncAccountCard(
+    isSignedIn: Boolean,
+    isConnectingGoogle: Boolean,
+    isDeletingAccount: Boolean,
+    userDisplayName: String,
+    userEmail: String,
+    cloudSyncState: CloudSyncUiState,
+    isManualSyncing: Boolean,
+    onSignInWithGoogle: () -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit,
+) {
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    val isGuestMode = !isSignedIn || cloudSyncState is CloudSyncUiState.GuestLocalOnly
+    val statusIcon = when (cloudSyncState) {
+        is CloudSyncUiState.GuestLocalOnly -> Icons.Rounded.CloudOff
+        is CloudSyncUiState.Synced -> Icons.Rounded.CloudDone
+        is CloudSyncUiState.Syncing -> Icons.Rounded.CloudSync
+        is CloudSyncUiState.Error -> Icons.Rounded.CloudOff
+    }
+    val statusColor = when (cloudSyncState) {
+        is CloudSyncUiState.GuestLocalOnly -> MaterialTheme.colorScheme.onSurfaceVariant
+        is CloudSyncUiState.Synced -> LocalGeoLensColors.current.gpsLock
+        is CloudSyncUiState.Syncing -> MaterialTheme.colorScheme.primary
+        is CloudSyncUiState.Error -> MaterialTheme.colorScheme.error
+    }
+    val statusText = when (cloudSyncState) {
+        is CloudSyncUiState.GuestLocalOnly -> stringResource(R.string.cloud_guest_subtitle)
+        is CloudSyncUiState.Synced -> {
+            val count = cloudSyncState.syncedPhotoCount
+            if (count == 1) "Cloud synced • 1 geo record" else "Cloud synced • $count geo records"
+        }
+        is CloudSyncUiState.Syncing -> "Connecting to Firebase Firestore…"
+        is CloudSyncUiState.Error -> "Sync paused • ${cloudSyncState.message}"
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = stringResource(R.string.cloud_account_section).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_account_card"),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        imageVector = if (isGuestMode) Icons.Rounded.CloudOff else Icons.Rounded.AccountCircle,
+                        contentDescription = null,
+                        tint = if (isGuestMode) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    )
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        ToggleRow(
-                            icon = Icons.Rounded.Security,
-                            title = "Use Test Ads on This Phone",
-                            subtitle = "Prevents self-impressions and invalid traffic on your AdMob account",
-                            checked = testDeviceEnabled,
-                            onCheckedChange = { enabled ->
-                                testDeviceEnabled = enabled
-                                AdMobTestDeviceHelper.setThisDeviceMarkedAsTest(context, enabled)
-                                Toast.makeText(
-                                    context,
-                                    if (enabled) "Test Ad mode enabled for this phone" else "Live Ad mode enabled",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                        Text(
+                            text = if (isGuestMode) {
+                                stringResource(R.string.cloud_guest_title)
+                            } else {
+                                userDisplayName.ifBlank { stringResource(R.string.cloud_signed_in_as) }
                             },
-                            testTag = "toggle_admob_test_device",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
-
-                        if (deviceTestId.isNotEmpty()) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        if (!isGuestMode && userEmail.isNotBlank()) {
                             Text(
-                                text = "AdMob Test Device Hash ID (add to strings.xml → admob_test_device_ids):",
+                                text = userEmail,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text(
-                                text = deviceTestId,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = LocalGeoLensColors.current.gpsLock,
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = statusColor,
+                    )
+                }
+
+                if (isGuestMode) {
+                    Button(
+                        onClick = onSignInWithGoogle,
+                        enabled = !isConnectingGoogle,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("cloud_connect_google_button"),
+                    ) {
+                        if (isConnectingGoogle) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    val clipboard =
-                                        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("AdMob Test Device ID", deviceTestId),
-                                    )
-                                    Toast.makeText(
-                                        context,
-                                        "Test Device ID copied",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("copy_admob_test_device_id_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy Test Device ID",
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudSync,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isConnectingGoogle) {
+                                stringResource(R.string.auth_signing_in)
+                            } else {
+                                stringResource(R.string.cloud_connect_google)
+                            },
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onSyncNow,
+                            enabled = !isManualSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("cloud_sync_now_button"),
+                        ) {
+                            if (isManualSyncing) {
+                                CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Copy Test Device ID")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.cloud_sync_now))
+                        }
+
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            enabled = !isDeletingAccount,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("sign_out_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = stringResource(R.string.cloud_sign_out),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.cloud_sign_out))
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    TextButton(
+                        onClick = { showDeleteAccountDialog = true },
+                        enabled = !isDeletingAccount && !isManualSyncing,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_cloud_account_button"),
+                    ) {
+                        if (isDeletingAccount) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.cloud_deleting_account))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.cloud_delete_account))
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = {
+                Text(text = stringResource(R.string.cloud_delete_account_title))
+            },
+            text = {
+                Text(text = stringResource(R.string.cloud_delete_account_message))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        onDeleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_cloud_account_button"),
+                ) {
+                    Text(stringResource(R.string.cloud_delete_account_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteAccountDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_delete_cloud_account_button"),
+                ) {
+                    Text(stringResource(R.string.rewarded_not_now_action))
+                }
+            },
+        )
     }
 }
 
@@ -778,7 +937,7 @@ private fun SegmentedOptionChip(
 ) {
     Surface(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -883,18 +1042,6 @@ private fun LiveStampStudioPreviewSection(
         )
     }
 
-    val previewConfig = remember(config, previewTelemetry.autoSurveyNumber) {
-        if (
-            config.showSurveyNumber &&
-            config.surveyNumber.isBlank() &&
-            previewTelemetry.autoSurveyNumber.isBlank()
-        ) {
-            config.copy(surveyNumber = "142/2B")
-        } else {
-            config
-        }
-    }
-
     StampPreviewBackdrop(
         modifier = Modifier
             .fillMaxWidth()
@@ -902,7 +1049,7 @@ private fun LiveStampStudioPreviewSection(
     ) {
         LiveStampOverlay(
             telemetry = previewTelemetry,
-            config = previewConfig,
+            config = config,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),

@@ -6,12 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.lifecycleScope
-import com.example.ads.AdMobInitializer
-import com.example.ui.GeoLensApp
+import com.example.ads.AdManager
+import com.example.ui.GeoLensRoot
 import com.example.ui.theme.GeoLensTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -20,12 +17,15 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        lifecycleScope.launch(Dispatchers.IO) {
-            AdMobInitializer.initialize(applicationContext)
-        }
         setContent {
             GeoLensTheme {
-                GeoLensApp()
+                GeoLensRoot()
+            }
+        }
+        // Defer UMP consent + background MobileAds SDK init until after the first frame renders
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed) {
+                AdManager.initializeForActivity(this)
             }
         }
     }

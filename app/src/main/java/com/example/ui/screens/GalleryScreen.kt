@@ -8,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,7 +37,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ViewModule
@@ -46,8 +46,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,63 +76,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.GallerySearchEngine
+import com.example.data.GalleryDateEngine
+import com.example.data.GeoFormatters
 import com.example.data.GpsPhotoEntity
+import com.example.data.PhotoDateGroup
+import com.example.service.GisExportFormat
+import com.example.service.GisTrackExporter
 import com.example.service.PhotoShareExportHelper
-import com.example.ui.components.GalleryGeoSearchSection
 import com.example.ui.components.GalleryPhotoTile
+import com.example.ui.components.GisExportRequest
+import com.example.ui.components.GisExportSheet
+import com.example.ui.components.SponsoredNativeAdCard
 import com.example.ui.theme.LocalGeoLensColors
-import com.example.viewmodel.GalleryFilter
 import com.example.viewmodel.GeoLensViewModel
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
-
-data class PhotoDateGroup(
-    val dateLabel: String,
-    val photos: List<GpsPhotoEntity>,
-)
 
 internal fun groupPhotosByDate(
     photos: List<GpsPhotoEntity>,
     nowMillis: Long = System.currentTimeMillis(),
-): List<PhotoDateGroup> {
-    if (photos.isEmpty()) return emptyList()
-    val calNow = Calendar.getInstance().apply { timeInMillis = nowMillis }
-    val todayYear = calNow.get(Calendar.YEAR)
-    val todayDay = calNow.get(Calendar.DAY_OF_YEAR)
-
-    val calYesterday = Calendar.getInstance().apply {
-        timeInMillis = nowMillis
-        add(Calendar.DAY_OF_YEAR, -1)
-    }
-    val yesterdayYear = calYesterday.get(Calendar.YEAR)
-    val yesterdayDay = calYesterday.get(Calendar.DAY_OF_YEAR)
-
-    val dateFormatter = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
-    val grouped = LinkedHashMap<String, MutableList<GpsPhotoEntity>>()
-    val photoCal = Calendar.getInstance()
-    val reusableDate = Date()
-
-    for (photo in photos) {
-        photoCal.timeInMillis = photo.capturedAtMillis
-        val year = photoCal.get(Calendar.YEAR)
-        val day = photoCal.get(Calendar.DAY_OF_YEAR)
-        val label = when {
-            year == todayYear && day == todayDay -> "Today"
-            year == yesterdayYear && day == yesterdayDay -> "Yesterday"
-            else -> {
-                reusableDate.time = photo.capturedAtMillis
-                dateFormatter.format(reusableDate)
-            }
-        }
-        grouped.getOrPut(label) { mutableListOf() }.add(photo)
-    }
-
-    return grouped.entries.map { (label, list) -> PhotoDateGroup(label, list) }
-}
+): List<PhotoDateGroup> = GalleryDateEngine.groupPhotosByDate(
+    photos = photos,
+    nowMillis = nowMillis,
+)
 
 @Composable
 fun GalleryScreen(
@@ -144,17 +108,7 @@ fun GalleryScreen(
 ) {
     val context = LocalContext.current
     val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
-    val searchResult by viewModel.gallerySearchResult.collectAsStateWithLifecycle()
-    val filteredPhotos = searchResult.photos
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val searchScope by viewModel.searchScope.collectAsStateWithLifecycle()
-    val activeFilter by viewModel.galleryFilter.collectAsStateWithLifecycle()
-    val locationFacets by viewModel.locationFacets.collectAsStateWithLifecycle()
-    val selectedLocationFacet by viewModel.selectedLocationFacet.collectAsStateWithLifecycle()
-    val explicitCoordinateFilter by viewModel.coordinateFilter.collectAsStateWithLifecycle()
-    val coordinateSearchRadius by viewModel.coordinateSearchRadius.collectAsStateWithLifecycle()
-    val currentCoordinates by viewModel.currentCoordinates.collectAsStateWithLifecycle()
-    val stampConfig by viewModel.stampConfig.collectAsStateWithLifecycle()
+    val groupedPhotos by viewModel.dateGroupedPhotos.collectAsStateWithLifecycle()
     val extended = LocalGeoLensColors.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -174,11 +128,23 @@ fun GalleryScreen(
         }
     }
 
-    var compactGrid by rememberSaveable { mutableStateOf(false) }
+    var compactGrid by rememberSaveable { mutableStateOf(true) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
+    var gisExportTarget by remember { mutableStateOf<Pair<List<GpsPhotoEntity>, String?>?>(null) }
+    var pendingGisSaveRequest by remember { mutableStateOf<GisExportRequest?>(null) }
 
     val isSelectionMode = selectedIds.isNotEmpty()
+
+    LaunchedEffect(allPhotos) {
+        if (selectedIds.isNotEmpty()) {
+            val validIds = allPhotos.mapTo(HashSet(allPhotos.size)) { it.id }
+            val pruned = selectedIds.intersect(validIds)
+            if (pruned.size != selectedIds.size) {
+                selectedIds = pruned
+            }
+        }
+    }
 
     BackHandler(enabled = isSelectionMode) {
         selectedIds = emptySet()
@@ -192,18 +158,35 @@ fun GalleryScreen(
         }
     }
 
-    val geotaggedCount = remember(allPhotos) {
-        allPhotos.count { it.latitude != null && it.longitude != null }
+    val saveKmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(GisExportFormat.KML.mimeType),
+    ) { destUri ->
+        val req = pendingGisSaveRequest
+        pendingGisSaveRequest = null
+        if (destUri != null && req != null) {
+            viewModel.exportGisToUri(
+                destinationUri = destUri,
+                photos = req.photos,
+                format = req.format,
+                documentTitle = req.documentTitle,
+                includeTrack = req.includeTrack,
+            )
+        }
     }
-    val surveyCount = remember(allPhotos) {
-        allPhotos.count { it.surveyNumber.isNotBlank() }
-    }
-    val isCoordinateSorted = searchResult.activeCoordinateCenter != null
-    val groupedPhotos = remember(filteredPhotos, isCoordinateSorted) {
-        if (isCoordinateSorted && filteredPhotos.isNotEmpty()) {
-            listOf(PhotoDateGroup(dateLabel = "Nearest Matches", photos = filteredPhotos))
-        } else {
-            groupPhotosByDate(filteredPhotos)
+
+    val saveGpxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(GisExportFormat.GPX.mimeType),
+    ) { destUri ->
+        val req = pendingGisSaveRequest
+        pendingGisSaveRequest = null
+        if (destUri != null && req != null) {
+            viewModel.exportGisToUri(
+                destinationUri = destUri,
+                photos = req.photos,
+                format = req.format,
+                documentTitle = req.documentTitle,
+                includeTrack = req.includeTrack,
+            )
         }
     }
 
@@ -216,7 +199,7 @@ fun GalleryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = if (compactGrid) 12.dp else 16.dp),
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -256,7 +239,7 @@ fun GalleryScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
-                                    val visibleIds = filteredPhotos.map { it.id }.toSet()
+                                    val visibleIds = allPhotos.map { it.id }.toSet()
                                     selectedIds = if (selectedIds.size == visibleIds.size) {
                                         emptySet()
                                     } else {
@@ -268,6 +251,19 @@ fun GalleryScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.SelectAll,
                                     contentDescription = "Select all",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val selectedPhotos = allPhotos.filter { it.id in selectedIds }
+                                    gisExportTarget = selectedPhotos to "${selectedPhotos.size} Selected Photos"
+                                },
+                                modifier = Modifier.testTag("gallery_batch_gis_export_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Map,
+                                    contentDescription = stringResource(R.string.cd_gallery_gis_export),
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             }
@@ -298,85 +294,155 @@ fun GalleryScreen(
                     }
                 }
             } else {
-                Row(
+                val headerDate = remember { GeoFormatters.formatHeaderDate(System.currentTimeMillis()) }
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${stringResource(R.string.app_name)} – ${stringResource(R.string.app_subtitle)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    // Top metadata line: App name + Date on left, single-line photo count badge on right
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = headerDate,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (allPhotos.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = extended.gpsLockContainer,
+                                border = BorderStroke(0.75.dp, extended.gpsLock.copy(alpha = 0.35f)),
+                                modifier = Modifier.testTag("gallery_photo_count_badge"),
+                            ) {
+                                Text(
+                                    text = "${allPhotos.size} ${if (allPhotos.size == 1) "photo" else "photos"}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = extended.gpsLock,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Second line: Gallery title aligned horizontally with GIS export, Grid toggle, and Import actions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             text = stringResource(R.string.nav_gallery),
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
-                        val statsLine = buildString {
-                            append("${allPhotos.size} PHOTOS  •  $geotaggedCount GPS")
-                            if (surveyCount > 0) append("  •  $surveyCount SURVEY")
-                        }
-                        Text(
-                            text = statsLine,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = extended.gpsLock,
-                        )
-                    }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (allPhotos.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            ) {
-                                IconButton(
-                                    onClick = { compactGrid = !compactGrid },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("gallery_grid_density_toggle"),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (allPhotos.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 ) {
-                                    Icon(
-                                        imageVector = if (compactGrid) {
-                                            Icons.Rounded.GridView
-                                        } else {
-                                            Icons.Rounded.ViewModule
+                                    IconButton(
+                                        onClick = {
+                                            gisExportTarget = allPhotos to "All Gallery Locations"
                                         },
-                                        contentDescription = stringResource(R.string.gallery_grid_toggle_cd),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("gallery_gis_export_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Map,
+                                            contentDescription = stringResource(R.string.cd_gallery_gis_export),
+                                            tint = extended.gpsLock,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    IconButton(
+                                        onClick = { compactGrid = !compactGrid },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("gallery_grid_density_toggle"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (compactGrid) {
+                                                Icons.Rounded.GridView
+                                            } else {
+                                                Icons.Rounded.ViewModule
+                                            },
+                                            contentDescription = stringResource(R.string.gallery_grid_toggle_cd),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        FilledTonalButton(
-                            onClick = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            FilledTonalButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("gallery_import_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                                    contentDescription = stringResource(R.string.cd_import_photo),
+                                    modifier = Modifier.size(18.dp),
                                 )
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                            modifier = Modifier.testTag("gallery_import_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                contentDescription = stringResource(R.string.cd_import_photo),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Import",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Import",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -384,65 +450,7 @@ fun GalleryScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Search & Location / Coordinate Filter Controls
-            if (allPhotos.isNotEmpty()) {
-                GalleryGeoSearchSection(
-                    searchQuery = searchQuery,
-                    searchScope = searchScope,
-                    locationFacets = locationFacets,
-                    selectedLocationFacet = selectedLocationFacet,
-                    explicitCoordinateFilter = explicitCoordinateFilter,
-                    activeCoordinateCenter = searchResult.activeCoordinateCenter,
-                    coordinateSearchRadius = coordinateSearchRadius,
-                    currentCoordinates = currentCoordinates,
-                    matchedCount = filteredPhotos.size,
-                    totalCount = allPhotos.size,
-                    onSearchQueryChange = viewModel::updateSearchQuery,
-                    onSearchScopeChange = viewModel::setSearchScope,
-                    onToggleLocationFacet = viewModel::toggleLocationFacet,
-                    onApplyCoordinateFilter = viewModel::setCoordinateFilter,
-                    onRadiusChange = viewModel::setCoordinateSearchRadius,
-                    onClearCoordinateFilter = viewModel::clearCoordinateFilter,
-                    onClearAllFilters = viewModel::clearAllGalleryFilters,
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GalleryFilter.entries.forEach { filter ->
-                        val count = when (filter) {
-                            GalleryFilter.ALL -> allPhotos.size
-                            GalleryFilter.GPS_TAGGED -> geotaggedCount
-                            GalleryFilter.SURVEY_TAGGED -> surveyCount
-                        }
-                        val selected = activeFilter == filter
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.setGalleryFilter(filter) },
-                            label = {
-                                Text(
-                                    text = "${filter.label} ($count)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            modifier = Modifier.testTag("gallery_filter_${filter.name.lowercase()}"),
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            // Main Grid or Empty State
+            // Main Date-Grouped Photo Grid (latest photo first, no filters)
             if (allPhotos.isEmpty()) {
                 EmptyGeoGalleryState(
                     onOpenCamera = onOpenCamera,
@@ -455,47 +463,6 @@ fun GalleryScreen(
                         .fillMaxWidth()
                         .weight(1f),
                 )
-            } else if (filteredPhotos.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        val noMatchMessage = when {
-                            searchResult.activeCoordinateCenter != null -> {
-                                val c = searchResult.activeCoordinateCenter!!
-                                "No photos found within ${c.radius.label} of ${String.format(Locale.US, "%.4f, %.4f", c.latitude, c.longitude)}"
-                            }
-                            selectedLocationFacet != null -> {
-                                "No photos match ${selectedLocationFacet!!.name}"
-                            }
-                            searchQuery.isNotBlank() -> {
-                                "No captured photos match \"$searchQuery\""
-                            }
-                            else -> {
-                                "No photos in ${activeFilter.label}"
-                            }
-                        }
-                        Text(
-                            text = noMatchMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        OutlinedButton(
-                            onClick = { viewModel.clearAllGalleryFilters() },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("gallery_clear_filters_button"),
-                        ) {
-                            Text("Reset Filters")
-                        }
-                    }
-                }
             } else {
                 BoxWithConstraints(
                     modifier = Modifier
@@ -504,9 +471,9 @@ fun GalleryScreen(
                 ) {
                     val columns = if (compactGrid) {
                         when {
-                            maxWidth >= 840.dp -> 5
-                            maxWidth >= 600.dp -> 4
-                            else -> 3
+                            maxWidth >= 840.dp -> 7
+                            maxWidth >= 600.dp -> 6
+                            else -> 5
                         }
                     } else {
                         when {
@@ -515,7 +482,7 @@ fun GalleryScreen(
                             else -> 2
                         }
                     }
-                    val spacing = if (compactGrid) 8.dp else 12.dp
+                    val spacing = if (compactGrid) 4.dp else 12.dp
 
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
@@ -526,32 +493,18 @@ fun GalleryScreen(
                             .fillMaxSize()
                             .testTag("gallery_photo_grid"),
                     ) {
-                        groupedPhotos.forEach { group ->
+                        groupedPhotos.forEachIndexed { groupIndex, group ->
                             item(
-                                key = "date_header_${group.dateLabel}",
+                                key = "date_header_${group.dateKey}",
                                 contentType = "date_header",
                                 span = { GridItemSpan(maxLineSpan) },
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp, bottom = 2.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = group.dateLabel.uppercase(),
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        text = "${group.photos.size} ${if (group.photos.size == 1) "photo" else "photos"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.outline,
-                                    )
-                                }
+                                DateGridSectionHeader(
+                                    group = group,
+                                    onExportDateGis = {
+                                        gisExportTarget = group.photos to group.dateLabel
+                                    },
+                                )
                             }
 
                             items(
@@ -560,15 +513,11 @@ fun GalleryScreen(
                                 contentType = { "photo_tile" },
                             ) { photo ->
                                 val isSelected = photo.id in selectedIds
-                                val distanceText = searchResult.distancesByPhotoId[photo.id]?.let { meters ->
-                                    GallerySearchEngine.formatDistance(meters, stampConfig.unitSystem)
-                                }
                                 GalleryPhotoTile(
                                     photo = photo,
                                     compact = compactGrid,
                                     selectionMode = isSelectionMode,
                                     isSelected = isSelected,
-                                    distanceLabel = distanceText,
                                     onClick = {
                                         if (isSelectionMode) {
                                             selectedIds = if (isSelected) {
@@ -589,6 +538,18 @@ fun GalleryScreen(
                                     },
                                     onQuickShare = { sharePhotos(listOf(photo)) },
                                 )
+                            }
+
+                            // Non-intrusive Sponsored Native Ad card placed cleanly after the first date group
+                            // once the gallery has enough photos so fresh/light galleries stay clutter-free
+                            if (groupIndex == 0 && !isSelectionMode && allPhotos.size >= 6) {
+                                item(
+                                    key = "gallery_sponsored_native_ad",
+                                    contentType = "native_ad",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                ) {
+                                    SponsoredNativeAdCard()
+                                }
                             }
                         }
                     }
@@ -650,6 +611,103 @@ fun GalleryScreen(
                 }
             },
         )
+    }
+    gisExportTarget?.let { (targetPhotos, scopeLabel) ->
+        GisExportSheet(
+            photos = targetPhotos,
+            scopeLabel = scopeLabel,
+            onDismiss = { gisExportTarget = null },
+            onSaveToDevice = { request ->
+                gisExportTarget = null
+                pendingGisSaveRequest = request
+                when (request.format) {
+                    GisExportFormat.KML -> saveKmlLauncher.launch(request.fileName)
+                    GisExportFormat.GPX -> saveGpxLauncher.launch(request.fileName)
+                }
+            },
+            onShareToGisApp = { request ->
+                gisExportTarget = null
+                coroutineScope.launch {
+                    GisTrackExporter.launchShareSheet(
+                        context = context,
+                        photos = request.photos,
+                        format = request.format,
+                        documentTitle = request.documentTitle,
+                        fileName = request.fileName,
+                        includeTrack = request.includeTrack,
+                    ).onSuccess { count ->
+                        viewModel.notifyGisShared(request.format, count)
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            context,
+                            err.localizedMessage ?: "Unable to export GIS file",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DateGridSectionHeader(
+    group: PhotoDateGroup,
+    onExportDateGis: () -> Unit,
+) {
+    val hasGpsPhotos = remember(group.photos) {
+        group.photos.any { it.latitude != null && it.longitude != null }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 2.dp)
+            .testTag("date_group_header_${group.dateKey}"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = group.dateLabel,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "${group.photos.size} ${if (group.photos.size == 1) "photo" else "photos"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (hasGpsPhotos) {
+                Surface(
+                    onClick = onExportDateGis,
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.testTag("date_group_gis_export_${group.dateKey}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Route,
+                            contentDescription = stringResource(R.string.cd_date_group_gis_export),
+                            tint = LocalGeoLensColors.current.gpsLock,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "KML/GPX",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

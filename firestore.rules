@@ -1,0 +1,193 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Shared helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidOptionalRange(val, minVal, maxVal) {
+      return val == null || (val is number && val >= minVal && val <= maxVal);
+    }
+
+    // 3. Entity validators
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 200
+        && data.photoUrl is string && data.photoUrl.size() <= 1024
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudGeoPhoto(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'localPhotoId', 'displayName', 'latitude', 'longitude',
+          'altitudeMeters', 'accuracyMeters', 'headingDegrees', 'addressLine',
+          'localityLine', 'city', 'region', 'surveyNumber', 'note',
+          'stampStyle', 'capturedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'localPhotoId', 'displayName', 'latitude', 'longitude',
+          'altitudeMeters', 'accuracyMeters', 'headingDegrees', 'addressLine',
+          'localityLine', 'city', 'region', 'surveyNumber', 'note',
+          'stampStyle', 'capturedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.localPhotoId is int && data.localPhotoId >= 0
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 200
+        && isValidOptionalRange(data.latitude, -90, 90)
+        && isValidOptionalRange(data.longitude, -180, 180)
+        && isValidOptionalRange(data.altitudeMeters, -1000, 100000)
+        && isValidOptionalRange(data.accuracyMeters, 0, 100000)
+        && data.headingDegrees is number && data.headingDegrees >= 0 && data.headingDegrees <= 360
+        && data.addressLine is string && data.addressLine.size() <= 300
+        && data.localityLine is string && data.localityLine.size() <= 200
+        && data.city is string && data.city.size() <= 120
+        && data.region is string && data.region.size() <= 120
+        && data.surveyNumber is string && data.surveyNumber.size() <= 120
+        && data.note is string && data.note.size() <= 2000
+        && data.stampStyle is string && data.stampStyle.size() > 0 && data.stampStyle.size() <= 64
+        && data.capturedAtMillis is int && data.capturedAtMillis >= 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudStampSettings(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'style', 'coordinateFormat', 'unitSystem',
+          'showCoordinates', 'showAddress', 'showAltitude', 'showCompass',
+          'showAccuracy', 'showTimestamp', 'timestampFormat', 'showSurveyNumber',
+          'autoFetchSurveyNumber', 'surveyNumber', 'surveySubDivision',
+          'surveyVillageOverride', 'surveySearchRadius', 'includePlotRefFallback',
+          'showRevenueDetails', 'customGisEndpoint', 'showCustomTag', 'customTag',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'style', 'coordinateFormat', 'unitSystem',
+          'showCoordinates', 'showAddress', 'showAltitude', 'showCompass',
+          'showAccuracy', 'showTimestamp', 'timestampFormat', 'showSurveyNumber',
+          'autoFetchSurveyNumber', 'surveyNumber', 'surveySubDivision',
+          'surveyVillageOverride', 'surveySearchRadius', 'includePlotRefFallback',
+          'showRevenueDetails', 'customGisEndpoint', 'showCustomTag', 'customTag',
+          'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.style is string && data.style in ['FIELD_CARD', 'SURVEY_STRIP', 'MINIMAL_HUD', 'EXPEDITION_BADGE']
+        && data.coordinateFormat is string && data.coordinateFormat in ['DECIMAL', 'DMS']
+        && data.unitSystem is string && data.unitSystem in ['METRIC', 'IMPERIAL']
+        && data.showCoordinates is bool
+        && data.showAddress is bool
+        && data.showAltitude is bool
+        && data.showCompass is bool
+        && data.showAccuracy is bool
+        && data.showTimestamp is bool
+        && data.timestampFormat is string && data.timestampFormat in ['FULL_DAY_TZ', 'STANDARD_12H', 'STANDARD_24H', 'ISO_UTC']
+        && data.showSurveyNumber is bool
+        && data.autoFetchSurveyNumber is bool
+        && data.surveyNumber is string && data.surveyNumber.size() <= 120
+        && data.surveySubDivision is string && data.surveySubDivision.size() <= 64
+        && data.surveyVillageOverride is string && data.surveyVillageOverride.size() <= 160
+        && data.surveySearchRadius is string && data.surveySearchRadius in ['TIGHT', 'MEDIUM', 'WIDE']
+        && data.includePlotRefFallback is bool
+        && data.showRevenueDetails is bool
+        && data.customGisEndpoint is string && data.customGisEndpoint.size() <= 500
+        && data.showCustomTag is bool
+        && data.customTag is string && data.customTag.size() <= 120
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    // 4. Collection rules
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /geo_photos/{photoId} {
+        allow get: if isOwner(userId) && isValidId(photoId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(photoId)
+          && isValidCloudGeoPhoto(incoming(), userId);
+        allow update: if isOwner(userId)
+          && isValidId(photoId)
+          && isValidCloudGeoPhoto(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().localPhotoId == existing().localPhotoId
+          && incoming().capturedAtMillis == existing().capturedAtMillis
+          && incoming().createdAt == existing().createdAt
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly([
+              'displayName', 'addressLine', 'localityLine', 'city',
+              'region', 'surveyNumber', 'note', 'stampStyle', 'updatedAt'
+            ]);
+        allow delete: if isOwner(userId) && isValidId(photoId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId) && settingId == 'stamp_config';
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(settingId)
+          && settingId == 'stamp_config'
+          && isValidCloudStampSettings(incoming(), userId);
+        allow update: if isOwner(userId)
+          && isValidId(settingId)
+          && settingId == 'stamp_config'
+          && isValidCloudStampSettings(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly([
+              'style', 'coordinateFormat', 'unitSystem', 'showCoordinates',
+              'showAddress', 'showAltitude', 'showCompass', 'showAccuracy',
+              'showTimestamp', 'timestampFormat', 'showSurveyNumber',
+              'autoFetchSurveyNumber', 'surveyNumber', 'surveySubDivision',
+              'surveyVillageOverride', 'surveySearchRadius', 'includePlotRefFallback',
+              'showRevenueDetails', 'customGisEndpoint', 'showCustomTag', 'customTag',
+              'updatedAt'
+            ]);
+        allow delete: if isOwner(userId) && isValidId(settingId) && settingId == 'stamp_config';
+      }
+    }
+  }
+}

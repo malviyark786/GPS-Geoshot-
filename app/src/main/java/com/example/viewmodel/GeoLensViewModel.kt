@@ -1,35 +1,51 @@
 package com.example.viewmodel
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.CameraFlashMode
 import com.example.data.CoordinateFormat
-import com.example.data.CoordinateSearchFilter
-import com.example.data.CoordinateSearchRadius
-import com.example.data.GallerySearchEngine
-import com.example.data.GallerySearchResult
-import com.example.data.GallerySearchScope
+import com.example.data.GalleryDateEngine
+import com.example.data.GallerySortOrder
 import com.example.data.GeoLensDatabase
 import com.example.data.GeoPhotoRepository
 import com.example.data.GpsPhotoEntity
 import com.example.data.GpsTelemetry
-import com.example.data.LocationFilterFacet
+import com.example.data.PhotoDateGroup
 import com.example.data.StampConfig
 import com.example.data.StampPreferencesRepository
 import com.example.data.StampStyle
-import com.example.data.SurveySearchRadius
 import com.example.data.TimestampFormat
 import com.example.data.UnitSystem
+import com.example.firebase.CloudGeoPhoto
+import com.example.firebase.CloudGeoRepository
+import com.example.firebase.CloudSyncUiState
+import com.example.firebase.FirestoreErrorHandler
+import com.example.firebase.OperationType
+import com.example.service.GisExportFormat
+import com.example.service.GisTrackExporter
+import com.example.service.GpsSettingsHelper
 import com.example.service.LocationCompassTracker
 import com.example.service.PhotoShareExportHelper
 import com.example.service.StampImageProcessor
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,17 +54,26 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.Executor
 
 sealed interface GeoLensEvent {
-    data class PhotoSaved(val photoId: Long, val message: String) : GeoLensEvent
+    data class PhotoSaved(
+        val photoId: Long,
+        val message: String,
+        val autoOpen: Boolean = false,
+    ) : GeoLensEvent
+    data class PhotoExported(val message: String) : GeoLensEvent
     data class Error(val message: String) : GeoLensEvent
     data class Info(val message: String) : GeoLensEvent
 }
@@ -57,6 +82,9 @@ data class CameraControlsState(
     val lensFacing: Int = CameraSelector.LENS_FACING_BACK,
     val flashMode: Int = ImageCapture.FLASH_MODE_AUTO,
     val showGrid: Boolean = true,
+    val showHorizonLevel: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    val autoPreviewAfterCapture: Boolean = false,
     val isCapturing: Boolean = false,
     val pendingSaves: Int = 0,
 )
@@ -73,21 +101,34 @@ fun Int.toCameraFlashMode(): CameraFlashMode = when (this) {
     else -> CameraFlashMode.AUTO
 }
 
-enum class GalleryFilter(val label: String) {
-    ALL("All"),
-    GPS_TAGGED("GPS Tagged"),
-    SURVEY_TAGGED("Survey No."),
-}
+class GeoLensViewModel(
+    application: Application,
+    private val currentUserId: String?,
+    private val cloudRepository: CloudGeoRepository,
+) : AndroidViewModel(application) {
 
-private data class GalleryQueryCriteria(
-    val query: String,
-    val scope: GallerySearchScope,
-    val locationFacet: LocationFilterFacet?,
-    val coordinateFilter: CoordinateSearchFilter?,
-    val defaultCoordinateRadius: CoordinateSearchRadius,
-)
+    private val isCloudSignedIn: Boolean
+        get() = !currentUserId.isNullOrBlank()
 
-class GeoLensViewModel(application: Application) : AndroidViewModel(application) {
+    // Serializes full-resolution bitmap decode & stamp work so rapid burst shooting
+    // keeps the shutter instant while preventing concurrent ARGB_8888 heap OOM spikes.
+    private val captureProcessingMutex = Mutex()
+
+    companion object {
+        fun factory(
+            application: Application,
+            currentUserId: String?,
+            cloudRepository: CloudGeoRepository,
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                GeoLensViewModel(
+                    application = application,
+                    currentUserId = currentUserId,
+                    cloudRepository = cloudRepository,
+                )
+            }
+        }
+    }
 
     private val database = GeoLensDatabase.getInstance(application)
     private val preferencesRepository = StampPreferencesRepository(application)
@@ -99,6 +140,54 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
         imageProcessor = imageProcessor,
         locationTracker = locationTracker,
     )
+
+    private var settingsSyncJob: Job? = null
+    private var manualSyncJob: Job? = null
+    @Volatile
+    private var suppressNextCloudSettingsPush = false
+
+    val cloudSyncState: StateFlow<CloudSyncUiState> = if (currentUserId.isNullOrBlank()) {
+        MutableStateFlow<CloudSyncUiState>(CloudSyncUiState.GuestLocalOnly).asStateFlow()
+    } else {
+        cloudRepository
+            .observeCloudPhotos(currentUserId)
+            .map<List<CloudGeoPhoto>, CloudSyncUiState> { photos ->
+                CloudSyncUiState.Synced(
+                    syncedPhotoCount = photos.size,
+                    lastSyncedMillis = System.currentTimeMillis(),
+                )
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError != null) {
+                    FirestoreErrorHandler.handleFirestoreError(
+                        firestoreError,
+                        OperationType.LIST,
+                        "users/$currentUserId/geo_photos",
+                    )
+                    emit(CloudSyncUiState.Error(firestoreError.localizedMessage ?: "Cloud sync unavailable"))
+                } else if (error is CancellationException) {
+                    throw error
+                } else {
+                    FirestoreErrorHandler.handleFirestoreError(
+                        error as? Exception ?: RuntimeException(error),
+                        OperationType.LIST,
+                        "users/$currentUserId/geo_photos",
+                    )
+                    emit(CloudSyncUiState.Error(error.localizedMessage ?: "Cloud sync unavailable"))
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = CloudSyncUiState.Syncing,
+            )
+    }
+
+    private val _isManualSyncing = MutableStateFlow(false)
+    val isManualSyncing: StateFlow<Boolean> = _isManualSyncing.asStateFlow()
 
     val liveTelemetry: StateFlow<GpsTelemetry> = locationTracker.telemetry
 
@@ -146,77 +235,17 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
             initialValue = null,
         )
 
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
-
-    private val _searchScope = MutableStateFlow(GallerySearchScope.ALL)
-    val searchScope: StateFlow<GallerySearchScope> = _searchScope.asStateFlow()
-
-    private val _galleryFilter = MutableStateFlow(GalleryFilter.ALL)
-    val galleryFilter: StateFlow<GalleryFilter> = _galleryFilter.asStateFlow()
-
-    private val _selectedLocationFacet = MutableStateFlow<LocationFilterFacet?>(null)
-    val selectedLocationFacet: StateFlow<LocationFilterFacet?> = _selectedLocationFacet.asStateFlow()
-
-    private val _coordinateFilter = MutableStateFlow<CoordinateSearchFilter?>(null)
-    val coordinateFilter: StateFlow<CoordinateSearchFilter?> = _coordinateFilter.asStateFlow()
-
-    private val _coordinateSearchRadius = MutableStateFlow(CoordinateSearchRadius.R_1KM)
-    val coordinateSearchRadius: StateFlow<CoordinateSearchRadius> = _coordinateSearchRadius.asStateFlow()
-
-    val locationFacets: StateFlow<List<LocationFilterFacet>> = allPhotos
-        .map { photos -> GallerySearchEngine.extractLocationFacets(photos) }
-        .flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList(),
-        )
-
-    private val queryCriteriaFlow = combine(
-        _searchQuery,
-        _searchScope,
-        _selectedLocationFacet,
-        _coordinateFilter,
-        _coordinateSearchRadius,
-    ) { query, scope, facet, coordFilter, coordRadius ->
-        GalleryQueryCriteria(
-            query = query,
-            scope = scope,
-            locationFacet = facet,
-            coordinateFilter = coordFilter,
-            defaultCoordinateRadius = coordRadius,
-        )
-    }
-
-    val gallerySearchResult: StateFlow<GallerySearchResult> = combine(
-        allPhotos,
-        _galleryFilter,
-        queryCriteriaFlow,
-    ) { photos, filter, criteria ->
-        val categoryFiltered = when (filter) {
-            GalleryFilter.ALL -> photos
-            GalleryFilter.GPS_TAGGED -> photos.filter { it.latitude != null && it.longitude != null }
-            GalleryFilter.SURVEY_TAGGED -> photos.filter { it.surveyNumber.isNotBlank() }
+    /**
+     * All photos grouped by capture date with the latest photo first (no filters).
+     */
+    val dateGroupedPhotos: StateFlow<List<PhotoDateGroup>> = allPhotos
+        .map { photos ->
+            GalleryDateEngine.groupPhotosByDate(
+                photos = photos,
+                sortOrder = GallerySortOrder.NEWEST_FIRST,
+            )
         }
-        GallerySearchEngine.searchAndFilter(
-            photos = categoryFiltered,
-            query = criteria.query,
-            scope = criteria.scope,
-            selectedLocationFacet = criteria.locationFacet,
-            explicitCoordinateFilter = criteria.coordinateFilter,
-            defaultCoordinateRadius = criteria.defaultCoordinateRadius,
-        )
-    }
         .flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = GallerySearchResult(photos = emptyList()),
-        )
-
-    val filteredPhotos: StateFlow<List<GpsPhotoEntity>> = gallerySearchResult
-        .map { it.photos }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -234,20 +263,68 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
+            var isFirstEmission = true
             preferencesRepository.stampConfig.collect { cfg ->
-                locationTracker.updateLookupConfig(
-                    autoEnabled = cfg.showSurveyNumber && cfg.autoFetchSurveyNumber,
-                    radiusMeters = cfg.surveySearchRadius.meters,
-                    includePlotFallback = cfg.includePlotRefFallback,
-                    customEndpoint = cfg.customGisEndpoint,
-                )
+                if (isFirstEmission) {
+                    isFirstEmission = false
+                } else if (suppressNextCloudSettingsPush) {
+                    suppressNextCloudSettingsPush = false
+                } else {
+                    scheduleStampConfigCloudSync(cfg)
+                }
             }
         }
         viewModelScope.launch {
             preferencesRepository.cameraFlashMode.collect { savedFlash ->
                 val targetMode = savedFlash.toImageCaptureFlashMode()
                 if (_cameraControls.value.flashMode != targetMode) {
-                    _cameraControls.value = _cameraControls.value.copy(flashMode = targetMode)
+                    _cameraControls.update { it.copy(flashMode = targetMode) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.cameraGridEnabled.collect { enabled ->
+                if (_cameraControls.value.showGrid != enabled) {
+                    _cameraControls.update { it.copy(showGrid = enabled) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.cameraHorizonLevelEnabled.collect { enabled ->
+                if (_cameraControls.value.showHorizonLevel != enabled) {
+                    _cameraControls.update { it.copy(showHorizonLevel = enabled) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.hapticFeedbackEnabled.collect { enabled ->
+                if (_cameraControls.value.hapticFeedbackEnabled != enabled) {
+                    _cameraControls.update { it.copy(hapticFeedbackEnabled = enabled) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.autoPreviewAfterCapture.collect { enabled ->
+                if (_cameraControls.value.autoPreviewAfterCapture != enabled) {
+                    _cameraControls.update { it.copy(autoPreviewAfterCapture = enabled) }
+                }
+            }
+        }
+        // Upsert authenticated user profile and hydrate cloud Stamp Studio presets once per session
+        val signedInUid = currentUserId
+        if (!signedInUid.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                Firebase.auth.currentUser?.let { user ->
+                    if (user.uid == signedInUid) {
+                        cloudRepository.upsertUserProfile(user)
+                    }
+                }
+                val cloudSettings = runCatching {
+                    cloudRepository.observeStampSettings(signedInUid).firstOrNull()
+                }.getOrNull()
+                if (cloudSettings != null) {
+                    suppressNextCloudSettingsPush = true
+                    preferencesRepository.applyCloudStampConfig(cloudSettings.toStampConfig())
                 }
             }
         }
@@ -255,6 +332,69 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { imageProcessor.warmUpFonts() }
         }
+        // Pre-warm GPS & geocode cache immediately if permission and Location are already enabled
+        val hasLocationPerm = ContextCompat.checkSelfPermission(
+            application,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(
+                application,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+        if (hasLocationPerm && GpsSettingsHelper.isGpsEnabled(application)) {
+            locationTracker.warmUpLocation()
+        }
+    }
+
+    private fun scheduleStampConfigCloudSync(config: StampConfig) {
+        if (!isCloudSignedIn) return
+        settingsSyncJob?.cancel()
+        settingsSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(800L)
+            cloudRepository.syncStampSettings(config)
+        }
+    }
+
+    fun syncAllToCloud() {
+        if (!isCloudSignedIn || _isManualSyncing.value) return
+        manualSyncJob?.cancel()
+        manualSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            _isManualSyncing.value = true
+            try {
+                Firebase.auth.currentUser?.let { user ->
+                    if (user.uid == currentUserId) {
+                        cloudRepository.upsertUserProfile(user)
+                    }
+                }
+                val settingsResult = cloudRepository.syncStampSettings(stampConfig.value)
+                val localPhotos = photoRepository.getAllPhotosSnapshot()
+                var syncedCount = 0
+                var failedCount = 0
+                for (photo in localPhotos) {
+                    val res = cloudRepository.syncPhoto(photo)
+                    if (res.isSuccess) syncedCount++ else failedCount++
+                }
+                if (settingsResult.isSuccess && failedCount == 0) {
+                    val msg = if (syncedCount == 1) {
+                        "Synced 1 photo record & Stamp Studio settings to cloud"
+                    } else {
+                        "Synced $syncedCount photo records & Stamp Studio settings to cloud"
+                    }
+                    _events.emit(GeoLensEvent.Info(msg))
+                } else {
+                    _events.emit(
+                        GeoLensEvent.Error("Partial cloud sync ($syncedCount synced, $failedCount failed)"),
+                    )
+                }
+            } finally {
+                _isManualSyncing.value = false
+            }
+        }
+    }
+
+    fun prepareForSignOut() {
+        settingsSyncJob?.cancel()
+        manualSyncJob?.cancel()
     }
 
     fun startLocationTracking() {
@@ -267,10 +407,6 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshGpsFix() {
         locationTracker.requestImmediateFix()
-    }
-
-    fun refreshSurveyNumber() {
-        locationTracker.forceRefreshSurveyNumber()
     }
 
     fun startCompass() {
@@ -314,60 +450,93 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleGrid() {
-        _cameraControls.value = _cameraControls.value.copy(
-            showGrid = !_cameraControls.value.showGrid,
-        )
+        setShowGrid(!_cameraControls.value.showGrid)
     }
 
-    fun updateSearchQuery(query: String) {
-        _searchQuery.value = query
-    }
-
-    fun setSearchScope(scope: GallerySearchScope) {
-        _searchScope.value = scope
-    }
-
-    fun setGalleryFilter(filter: GalleryFilter) {
-        _galleryFilter.value = filter
-    }
-
-    fun toggleLocationFacet(facet: LocationFilterFacet) {
-        _selectedLocationFacet.update { current ->
-            if (current != null &&
-                current.kind == facet.kind &&
-                current.name.equals(facet.name, ignoreCase = true)
-            ) {
-                null
-            } else {
-                facet
-            }
+    fun setShowGrid(enabled: Boolean) {
+        _cameraControls.update { it.copy(showGrid = enabled) }
+        viewModelScope.launch {
+            preferencesRepository.updateCameraGridEnabled(enabled)
         }
     }
 
-    fun setCoordinateFilter(latitude: Double, longitude: Double, radius: CoordinateSearchRadius) {
-        _coordinateSearchRadius.value = radius
-        _coordinateFilter.value = CoordinateSearchFilter(
-            latitude = latitude,
-            longitude = longitude,
-            radius = radius,
-        )
+    fun toggleHorizonLevel() {
+        setShowHorizonLevel(!_cameraControls.value.showHorizonLevel)
     }
 
-    fun setCoordinateSearchRadius(radius: CoordinateSearchRadius) {
-        _coordinateSearchRadius.value = radius
-        _coordinateFilter.update { current -> current?.copy(radius = radius) }
+    fun setShowHorizonLevel(enabled: Boolean) {
+        _cameraControls.update { it.copy(showHorizonLevel = enabled) }
+        viewModelScope.launch {
+            preferencesRepository.updateCameraHorizonLevelEnabled(enabled)
+        }
     }
 
-    fun clearCoordinateFilter() {
-        _coordinateFilter.value = null
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        _cameraControls.update { it.copy(hapticFeedbackEnabled = enabled) }
+        viewModelScope.launch {
+            preferencesRepository.updateHapticFeedbackEnabled(enabled)
+        }
     }
 
-    fun clearAllGalleryFilters() {
-        _searchQuery.value = ""
-        _searchScope.value = GallerySearchScope.ALL
-        _galleryFilter.value = GalleryFilter.ALL
-        _selectedLocationFacet.value = null
-        _coordinateFilter.value = null
+    fun setAutoPreviewAfterCapture(enabled: Boolean) {
+        _cameraControls.update { it.copy(autoPreviewAfterCapture = enabled) }
+        viewModelScope.launch {
+            preferencesRepository.updateAutoPreviewAfterCapture(enabled)
+        }
+    }
+
+    private fun persistCapturedPhoto(
+        jpegBytes: ByteArray,
+        rotationDegrees: Int,
+        mirrorHorizontal: Boolean,
+        telemetry: GpsTelemetry,
+        config: StampConfig,
+        digitalZoomRatio: Float,
+        noteOverride: String? = null,
+    ) {
+        _cameraControls.update {
+            it.copy(
+                isCapturing = false,
+                pendingSaves = it.pendingSaves + 1,
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.Default) {
+            val result = runCatching {
+                captureProcessingMutex.withLock {
+                    photoRepository.saveCapturedPhoto(
+                        jpegBytes = jpegBytes,
+                        rotationDegrees = rotationDegrees,
+                        mirrorHorizontal = mirrorHorizontal,
+                        telemetry = telemetry,
+                        config = config,
+                        digitalZoomRatio = digitalZoomRatio,
+                        noteOverride = noteOverride,
+                    )
+                }
+            }
+            _cameraControls.update {
+                it.copy(pendingSaves = (it.pendingSaves - 1).coerceAtLeast(0))
+            }
+            result.onSuccess { saved ->
+                if (isCloudSignedIn) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        cloudRepository.syncPhoto(saved)
+                    }
+                }
+                _events.emit(
+                    GeoLensEvent.PhotoSaved(
+                        photoId = saved.id,
+                        message = "Saved with GPS stamp",
+                        autoOpen = _cameraControls.value.autoPreviewAfterCapture,
+                    ),
+                )
+            }.onFailure { err ->
+                _events.emit(
+                    GeoLensEvent.Error(err.localizedMessage ?: "Failed to save GPS photo"),
+                )
+            }
+        }
     }
 
     fun observePhoto(photoId: Long): Flow<GpsPhotoEntity?> = photoRepository.observePhoto(photoId)
@@ -402,36 +571,15 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
                     buffer.get(bytes)
                     image.close()
 
-                    // Unlock shutter immediately once hardware frame is captured; stamp & persist asynchronously
-                    _cameraControls.update {
-                        it.copy(
-                            isCapturing = false,
-                            pendingSaves = it.pendingSaves + 1,
-                        )
-                    }
-
-                    viewModelScope.launch(Dispatchers.Default) {
-                        val result = runCatching {
-                            photoRepository.saveCapturedPhoto(
-                                jpegBytes = bytes,
-                                rotationDegrees = rotation,
-                                mirrorHorizontal = isFront,
-                                telemetry = snapshotTelemetry,
-                                config = snapshotConfig,
-                                digitalZoomRatio = digitalZoomRatio,
-                            )
-                        }
-                        _cameraControls.update {
-                            it.copy(pendingSaves = (it.pendingSaves - 1).coerceAtLeast(0))
-                        }
-                        result.onSuccess { saved ->
-                            _events.emit(GeoLensEvent.PhotoSaved(saved.id, "Saved with GPS stamp"))
-                        }.onFailure { err ->
-                            _events.emit(
-                                GeoLensEvent.Error(err.localizedMessage ?: "Failed to save GPS photo"),
-                            )
-                        }
-                    }
+                    // Save immediately without prompting; unlock shutter right away while stamping & persisting asynchronously
+                    persistCapturedPhoto(
+                        jpegBytes = bytes,
+                        rotationDegrees = rotation,
+                        mirrorHorizontal = isFront,
+                        telemetry = snapshotTelemetry,
+                        config = snapshotConfig,
+                        digitalZoomRatio = digitalZoomRatio,
+                    )
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -448,7 +596,7 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
 
     fun importAndStampPhoto(sourceUri: Uri) {
         if (_cameraControls.value.isCapturing) return
-        _cameraControls.value = _cameraControls.value.copy(isCapturing = true)
+        _cameraControls.update { it.copy(isCapturing = true) }
         val snapshotTelemetry = liveTelemetry.value.copy(timestampMillis = System.currentTimeMillis())
         val snapshotConfig = stampConfig.value
 
@@ -460,10 +608,21 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
                     config = snapshotConfig,
                 )
             }.onSuccess { saved ->
-                _cameraControls.value = _cameraControls.value.copy(isCapturing = false)
-                _events.emit(GeoLensEvent.PhotoSaved(saved.id, "Imported photo stamped with GPS"))
+                _cameraControls.update { it.copy(isCapturing = false) }
+                if (isCloudSignedIn) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        cloudRepository.syncPhoto(saved)
+                    }
+                }
+                _events.emit(
+                    GeoLensEvent.PhotoSaved(
+                        photoId = saved.id,
+                        message = "Imported photo stamped with GPS",
+                        autoOpen = true,
+                    ),
+                )
             }.onFailure { err ->
-                _cameraControls.value = _cameraControls.value.copy(isCapturing = false)
+                _cameraControls.update { it.copy(isCapturing = false) }
                 _events.emit(
                     GeoLensEvent.Error(err.localizedMessage ?: "Failed to stamp selected photo"),
                 )
@@ -473,14 +632,26 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
 
     fun savePhotoNote(photoId: Long, note: String) {
         viewModelScope.launch {
-            photoRepository.updateNote(photoId, note)
+            val trimmed = note.trim()
+            photoRepository.updateNote(photoId, trimmed)
+            val updated = photoRepository.getPhotoById(photoId)
+            if (updated != null && isCloudSignedIn) {
+                launch(Dispatchers.IO) {
+                    cloudRepository.updatePhotoNote(updated, trimmed)
+                }
+            }
             _events.emit(GeoLensEvent.Info("Field note saved"))
         }
     }
 
     fun deletePhoto(photoId: Long, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
-            photoRepository.deletePhoto(photoId)
+            val deleted = photoRepository.deletePhoto(photoId)
+            if (deleted != null && isCloudSignedIn) {
+                launch(Dispatchers.IO) {
+                    cloudRepository.deleteCloudPhoto(deleted)
+                }
+            }
             onDeleted()
             _events.emit(GeoLensEvent.Info("Photo deleted"))
         }
@@ -489,7 +660,14 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
     fun deletePhotos(photoIds: Set<Long>, onCompleted: () -> Unit = {}) {
         if (photoIds.isEmpty()) return
         viewModelScope.launch {
-            photoRepository.deletePhotos(photoIds)
+            val deletedList = photoRepository.deletePhotos(photoIds)
+            if (deletedList.isNotEmpty() && isCloudSignedIn) {
+                launch(Dispatchers.IO) {
+                    deletedList.forEach { entity ->
+                        cloudRepository.deleteCloudPhoto(entity)
+                    }
+                }
+            }
             onCompleted()
             val label = if (photoIds.size == 1) "1 photo deleted" else "${photoIds.size} photos deleted"
             _events.emit(GeoLensEvent.Info(label))
@@ -500,12 +678,15 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
         if (_isExporting.value) return
         _isExporting.value = true
         viewModelScope.launch {
-            PhotoShareExportHelper.exportPhotoToDeviceGallery(getApplication(), photo)
-                .onSuccess { msg -> _events.emit(GeoLensEvent.Info(msg)) }
-                .onFailure { err ->
-                    _events.emit(GeoLensEvent.Error(err.localizedMessage ?: "Failed to export photo"))
-                }
-            _isExporting.value = false
+            try {
+                PhotoShareExportHelper.exportPhotoToDeviceGallery(getApplication(), photo)
+                    .onSuccess { msg -> _events.emit(GeoLensEvent.PhotoExported(msg)) }
+                    .onFailure { err ->
+                        _events.emit(GeoLensEvent.Error(err.localizedMessage ?: "Failed to export photo"))
+                    }
+            } finally {
+                _isExporting.value = false
+            }
         }
     }
 
@@ -513,12 +694,52 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
         if (_isExporting.value) return
         _isExporting.value = true
         viewModelScope.launch {
-            PhotoShareExportHelper.exportPhotoToDocumentUri(getApplication(), photo, destinationUri)
-                .onSuccess { msg -> _events.emit(GeoLensEvent.Info(msg)) }
-                .onFailure { err ->
-                    _events.emit(GeoLensEvent.Error(err.localizedMessage ?: "Failed to save photo"))
+            try {
+                PhotoShareExportHelper.exportPhotoToDocumentUri(getApplication(), photo, destinationUri)
+                    .onSuccess { msg -> _events.emit(GeoLensEvent.PhotoExported(msg)) }
+                    .onFailure { err ->
+                        _events.emit(GeoLensEvent.Error(err.localizedMessage ?: "Failed to save photo"))
+                    }
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportGisToUri(
+        destinationUri: Uri,
+        photos: List<GpsPhotoEntity>,
+        format: GisExportFormat,
+        documentTitle: String,
+        includeTrack: Boolean,
+    ) {
+        if (_isExporting.value) return
+        _isExporting.value = true
+        viewModelScope.launch {
+            try {
+                GisTrackExporter.writeGisToUri(
+                    context = getApplication(),
+                    destinationUri = destinationUri,
+                    photos = photos,
+                    format = format,
+                    documentTitle = documentTitle,
+                    includeTrack = includeTrack,
+                ).onSuccess { count ->
+                    val ptsLabel = if (count == 1) "1 GPS point" else "$count GPS points"
+                    _events.emit(GeoLensEvent.PhotoExported("Saved ${format.displayLabel} ($ptsLabel)"))
+                }.onFailure { err ->
+                    _events.emit(GeoLensEvent.Error(err.localizedMessage ?: "Failed to save GIS file"))
                 }
-            _isExporting.value = false
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun notifyGisShared(format: GisExportFormat, count: Int) {
+        viewModelScope.launch {
+            val ptsLabel = if (count == 1) "1 GPS point" else "$count GPS points"
+            _events.emit(GeoLensEvent.PhotoExported("Exported ${format.displayLabel} ($ptsLabel)"))
         }
     }
 
@@ -563,40 +784,8 @@ class GeoLensViewModel(application: Application) : AndroidViewModel(application)
         preferencesRepository.updateTimestampFormat(format)
     }
 
-    fun setShowSurveyNumber(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.updateShowSurveyNumber(enabled)
-    }
-
-    fun setAutoFetchSurveyNumber(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.updateAutoFetchSurveyNumber(enabled)
-    }
-
-    fun setSurveyNumber(surveyNumber: String) = viewModelScope.launch {
-        preferencesRepository.updateSurveyNumber(surveyNumber)
-    }
-
-    fun setSurveySubDivision(subDivision: String) = viewModelScope.launch {
-        preferencesRepository.updateSurveySubDivision(subDivision)
-    }
-
-    fun setSurveyVillageOverride(village: String) = viewModelScope.launch {
-        preferencesRepository.updateSurveyVillageOverride(village)
-    }
-
-    fun setSurveySearchRadius(radius: SurveySearchRadius) = viewModelScope.launch {
-        preferencesRepository.updateSurveySearchRadius(radius)
-    }
-
-    fun setIncludePlotRefFallback(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.updateIncludePlotRefFallback(enabled)
-    }
-
     fun setShowRevenueDetails(enabled: Boolean) = viewModelScope.launch {
         preferencesRepository.updateShowRevenueDetails(enabled)
-    }
-
-    fun setCustomGisEndpoint(endpoint: String) = viewModelScope.launch {
-        preferencesRepository.updateCustomGisEndpoint(endpoint)
     }
 
     fun setShowCustomTag(enabled: Boolean) = viewModelScope.launch {

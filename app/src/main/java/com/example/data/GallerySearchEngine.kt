@@ -356,7 +356,6 @@ object GallerySearchEngine {
                 region,
                 photo.localityLine,
                 photo.addressLine,
-                photo.surveyNumber,
                 photo.note,
                 photo.displayName,
                 buildCoordinateCorpus(photo),

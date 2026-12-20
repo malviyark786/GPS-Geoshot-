@@ -26,6 +26,7 @@ class GeoPhotoRepository(
         telemetry: GpsTelemetry,
         config: StampConfig,
         digitalZoomRatio: Float = 1f,
+        noteOverride: String? = null,
     ): GpsPhotoEntity {
         val saved = imageProcessor.stampAndSaveCapturedJpeg(
             jpegBytes = jpegBytes,
@@ -36,6 +37,9 @@ class GeoPhotoRepository(
             digitalZoomRatio = digitalZoomRatio,
         )
         val (resolvedCity, resolvedRegion) = GallerySearchEngine.resolveCityAndRegion(saved.telemetry)
+        val resolvedNote = noteOverride?.trim()
+            ?: config.customTag.trim().takeIf { config.showCustomTag }
+            ?: ""
         val entity = GpsPhotoEntity(
             mediaUri = saved.uri,
             displayName = saved.displayName,
@@ -48,8 +52,8 @@ class GeoPhotoRepository(
             localityLine = saved.telemetry.localityLine,
             city = resolvedCity,
             region = resolvedRegion,
-            surveyNumber = resolveEffectiveSurveyNumber(saved.telemetry, config),
-            note = config.customTag.takeIf { config.showCustomTag } ?: "",
+            surveyNumber = "",
+            note = resolvedNote,
             stampStyle = config.style.name,
             capturedAtMillis = saved.telemetry.timestampMillis,
         )
@@ -67,7 +71,6 @@ class GeoPhotoRepository(
             fallbackTelemetry = fallbackTelemetry,
             config = config,
             reverseGeocode = { lat, lng -> locationTracker.reverseGeocodeOnce(lat, lng) },
-            lookupSurvey = { lat, lng -> locationTracker.lookupSurveyOnce(lat, lng, config) },
         )
         val (resolvedCity, resolvedRegion) = GallerySearchEngine.resolveCityAndRegion(saved.telemetry)
         val entity = GpsPhotoEntity(
@@ -82,7 +85,7 @@ class GeoPhotoRepository(
             localityLine = saved.telemetry.localityLine,
             city = resolvedCity,
             region = resolvedRegion,
-            surveyNumber = resolveEffectiveSurveyNumber(saved.telemetry, config),
+            surveyNumber = "",
             note = config.customTag.takeIf { config.showCustomTag } ?: "",
             stampStyle = config.style.name,
             capturedAtMillis = saved.telemetry.timestampMillis,
@@ -91,26 +94,40 @@ class GeoPhotoRepository(
         return entity.copy(id = newId)
     }
 
+    suspend fun getAllPhotosSnapshot(): List<GpsPhotoEntity> = withContext(Dispatchers.IO) {
+        dao.getAllPhotosSnapshot()
+    }
+
+    suspend fun getPhotoById(photoId: Long): GpsPhotoEntity? = withContext(Dispatchers.IO) {
+        dao.getPhotoById(photoId)
+    }
+
+    suspend fun getPhotosByIds(photoIds: Collection<Long>): List<GpsPhotoEntity> = withContext(Dispatchers.IO) {
+        if (photoIds.isEmpty()) emptyList() else dao.getPhotosByIds(photoIds.toList())
+    }
+
     suspend fun updateNote(photoId: Long, note: String) {
         dao.updateNote(photoId, note.trim())
     }
 
-    suspend fun deletePhoto(photoId: Long) = withContext(Dispatchers.IO) {
+    suspend fun deletePhoto(photoId: Long): GpsPhotoEntity? = withContext(Dispatchers.IO) {
         val existing = dao.getPhotoById(photoId)
         if (existing != null) {
             deleteMediaFile(existing.mediaUri)
         }
         dao.deletePhotoById(photoId)
+        existing
     }
 
-    suspend fun deletePhotos(photoIds: Set<Long>) = withContext(Dispatchers.IO) {
-        if (photoIds.isEmpty()) return@withContext
+    suspend fun deletePhotos(photoIds: Set<Long>): List<GpsPhotoEntity> = withContext(Dispatchers.IO) {
+        if (photoIds.isEmpty()) return@withContext emptyList()
         val idList = photoIds.toList()
         val existingList = dao.getPhotosByIds(idList)
         existingList.forEach { entity ->
             deleteMediaFile(entity.mediaUri)
         }
         dao.deletePhotosByIds(idList)
+        existingList
     }
 
     private fun deleteMediaFile(mediaUri: String) {

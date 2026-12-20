@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "GPS Geoshot"
+rootProject.name = "GPS GeoShot"
 
 include(":app")

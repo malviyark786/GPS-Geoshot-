@@ -2,10 +2,17 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -15,6 +22,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,12 +34,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -50,6 +65,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,10 +76,13 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -73,10 +92,12 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Scale
 import com.example.R
 import com.example.data.GeoFormatters
 import com.example.data.GpsPhotoEntity
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.max
 
@@ -198,9 +219,9 @@ object PhotoZoomMath {
 }
 
 /**
- * Full-screen immersive photo viewer supporting smooth two-finger pinch-to-zoom around the
- * focal centroid, single-finger pan when zoomed, double-tap zoom toggle, continuous slider,
- * and tactile +/- zoom buttons.
+ * Full-screen immersive photo viewer supporting horizontal swipe browsing across gallery photos,
+ * tap-to-hide cinema chrome, spring-animated double-tap zoom, smooth two-finger focal pinch-to-zoom,
+ * interactive thumbnail filmstrip scrubber, and quick Share / Maps / Export / Details / Delete actions.
  */
 @Composable
 fun FullScreenZoomablePhotoOverlay(
@@ -210,15 +231,49 @@ fun FullScreenZoomablePhotoOverlay(
     onExport: () -> Unit,
     onOpenDetails: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    galleryPhotos: List<GpsPhotoEntity> = listOf(photo),
+    onActivePhotoChanged: ((GpsPhotoEntity) -> Unit)? = null,
+    onOpenMaps: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onClose)
 
-    var scale by remember(photo.id) { mutableFloatStateOf(PhotoZoomMath.MIN_PHOTO_ZOOM) }
-    var offsetX by remember(photo.id) { mutableFloatStateOf(0f) }
-    var offsetY by remember(photo.id) { mutableFloatStateOf(0f) }
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val effectivePhotos = remember(galleryPhotos, photo) {
+        if (galleryPhotos.any { it.id == photo.id }) galleryPhotos else listOf(photo)
+    }
+    val initialIndex = remember(effectivePhotos, photo.id) {
+        effectivePhotos.indexOfFirst { it.id == photo.id }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex,
+        pageCount = { effectivePhotos.size },
+    )
+
+    // Keep pager aligned if photo list shrinks (e.g. after delete) or external photoId changes
+    LaunchedEffect(photo.id, effectivePhotos.size) {
+        val targetIndex = effectivePhotos.indexOfFirst { it.id == photo.id }
+        if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
+            pagerState.scrollToPage(targetIndex)
+        }
+    }
+
+    val activePhoto = effectivePhotos.getOrElse(pagerState.currentPage) { photo }
+    LaunchedEffect(activePhoto.id) {
+        onActivePhotoChanged?.invoke(activePhoto)
+    }
+
+    var chromeVisible by remember { mutableStateOf(true) }
+    var showZoomControls by remember { mutableStateOf(false) }
+
+    val scaleAnim = remember(activePhoto.id) { Animatable(PhotoZoomMath.MIN_PHOTO_ZOOM) }
+    var scale by remember(activePhoto.id) { mutableFloatStateOf(PhotoZoomMath.MIN_PHOTO_ZOOM) }
+    var offsetX by remember(activePhoto.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(activePhoto.id) { mutableFloatStateOf(0f) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var showZoomBadge by remember(photo.id) { mutableStateOf(false) }
-    var zoomBadgeTrigger by remember(photo.id) { mutableIntStateOf(0) }
+    var showZoomBadge by remember(activePhoto.id) { mutableStateOf(false) }
+    var zoomBadgeTrigger by remember(activePhoto.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(zoomBadgeTrigger) {
         if (zoomBadgeTrigger > 0) {
@@ -228,7 +283,7 @@ fun FullScreenZoomablePhotoOverlay(
         }
     }
 
-    fun updateZoom(
+    fun updateZoomImmediate(
         newScale: Float,
         targetOffsetX: Float = offsetX,
         targetOffsetY: Float = offsetY,
@@ -250,9 +305,64 @@ fun FullScreenZoomablePhotoOverlay(
         }
     }
 
-    val subtitle = remember(photo.city, photo.region, photo.capturedAtMillis) {
-        val place = listOf(photo.city, photo.region).filter { it.isNotBlank() }.joinToString(", ")
-        if (place.isNotBlank()) place else GeoFormatters.formatTimestamp(photo.capturedAtMillis)
+    fun animateZoomTo(
+        targetScale: Float,
+        targetOffsetX: Float = 0f,
+        targetOffsetY: Float = 0f,
+    ) {
+        val clampedTarget = PhotoZoomMath.clampZoom(targetScale)
+        val (clampedEndX, clampedEndY) = PhotoZoomMath.clampPanOffset(
+            offsetX = targetOffsetX,
+            offsetY = targetOffsetY,
+            scale = clampedTarget,
+            containerWidth = containerSize.width.toFloat(),
+            containerHeight = containerSize.height.toFloat(),
+        )
+        val startScale = scale
+        val startX = offsetX
+        val startY = offsetY
+        zoomBadgeTrigger += 1
+        coroutineScope.launch {
+            scaleAnim.snapTo(0f)
+            scaleAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            ) {
+                val t = value
+                scale = startScale + (clampedTarget - startScale) * t
+                offsetX = startX + (clampedEndX - startX) * t
+                offsetY = startY + (clampedEndY - startY) * t
+            }
+        }
+    }
+
+    val titleText = remember(activePhoto.city, activePhoto.region, activePhoto.addressLine, activePhoto.displayName) {
+        val place = listOf(activePhoto.city, activePhoto.region)
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
+        place.ifBlank {
+            activePhoto.addressLine.ifBlank { activePhoto.displayName.removeSuffix(".jpg") }
+        }
+    }
+    val subtitleText = remember(activePhoto.capturedAtMillis, activePhoto.latitude, activePhoto.longitude) {
+        val time = GeoFormatters.formatShortDate(activePhoto.capturedAtMillis)
+        if (activePhoto.latitude != null && activePhoto.longitude != null) {
+            "$time  •  ${GeoFormatters.formatDecimalPair(activePhoto.latitude, activePhoto.longitude)}"
+        } else {
+            time
+        }
+    }
+
+    val filmstripListState = rememberLazyListState()
+    LaunchedEffect(pagerState.currentPage, effectivePhotos.size) {
+        if (effectivePhotos.size > 1) {
+            filmstripListState.animateScrollToItem(
+                index = (pagerState.currentPage - 2).coerceAtLeast(0),
+            )
+        }
     }
 
     Box(
@@ -261,142 +371,168 @@ fun FullScreenZoomablePhotoOverlay(
             .background(Color.Black)
             .testTag("full_photo_viewer_root"),
     ) {
-        // Unified conflict-free pinch / pan / double-tap canvas reading live Snapshot state directly
-        Box(
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = scale <= 1.02f,
+            beyondViewportPageCount = 1,
+            pageSpacing = 12.dp,
             modifier = Modifier
                 .fillMaxSize()
-                .clipToBounds()
-                .onSizeChanged { size ->
-                    containerSize = size
-                    val (cx, cy) = PhotoZoomMath.clampPanOffset(
-                        offsetX = offsetX,
-                        offsetY = offsetY,
-                        scale = scale,
-                        containerWidth = size.width.toFloat(),
-                        containerHeight = size.height.toFloat(),
-                    )
-                    offsetX = cx
-                    offsetY = cy
-                }
-                .pointerInput(photo.id) {
-                    var lastTapTimeMs = 0L
-                    var lastTapPosition = Offset.Zero
+                .testTag("full_photo_pager"),
+        ) { pageIndex ->
+            val pagePhoto = effectivePhotos[pageIndex]
+            val isCurrentPage = pageIndex == pagerState.currentPage
+            val pageScale = if (isCurrentPage) scale else 1f
+            val pageOffsetX = if (isCurrentPage) offsetX else 0f
+            val pageOffsetY = if (isCurrentPage) offsetY else 0f
 
-                    awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        val touchSlop = viewConfiguration.touchSlop
-                        val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
-                        var hadMultiTouch = false
-                        var didPan = false
-                        var totalPan = Offset.Zero
-                        var lastSinglePos = firstDown.position
-
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pressedChanges = event.changes.filter { it.pressed }
-                            if (pressedChanges.isEmpty()) {
-                                break
-                            }
-
-                            if (pressedChanges.size >= 2) {
-                                hadMultiTouch = true
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-                                val centroid = event.calculateCentroid(useCurrent = true)
-                                if (zoomChange != 1f || panChange != Offset.Zero) {
-                                    val (nextScale, nextX, nextY) = PhotoZoomMath.calculateFocalPinchTransform(
-                                        currentScale = scale,
-                                        currentOffsetX = offsetX,
-                                        currentOffsetY = offsetY,
-                                        zoomChange = zoomChange,
-                                        panX = panChange.x,
-                                        panY = panChange.y,
-                                        centroidX = if (centroid.isSpecified) centroid.x else containerSize.width / 2f,
-                                        centroidY = if (centroid.isSpecified) centroid.y else containerSize.height / 2f,
-                                        containerWidth = containerSize.width.toFloat(),
-                                        containerHeight = containerSize.height.toFloat(),
-                                    )
-                                    updateZoom(nextScale, nextX, nextY, showBadge = true)
-                                }
-                                event.changes.forEach { it.consume() }
-                            } else if (!hadMultiTouch && pressedChanges.size == 1) {
-                                val change = pressedChanges.first()
-                                lastSinglePos = change.position
-                                val delta = change.position - change.previousPosition
-                                if (delta != Offset.Zero) {
-                                    totalPan += delta
-                                    if (!didPan && totalPan.getDistance() > touchSlop) {
-                                        didPan = true
-                                    }
-                                    if (didPan && scale > 1.01f) {
-                                        updateZoom(
-                                            newScale = scale,
-                                            targetOffsetX = offsetX + delta.x,
-                                            targetOffsetY = offsetY + delta.y,
-                                            showBadge = false,
-                                        )
-                                        change.consume()
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!hadMultiTouch && !didPan) {
-                            val now = System.currentTimeMillis()
-                            val isDoubleTap = (now - lastTapTimeMs) <= doubleTapTimeout &&
-                                (lastSinglePos - lastTapPosition).getDistance() <= touchSlop * 4f
-                            if (isDoubleTap) {
-                                lastTapTimeMs = 0L
-                                val nextScale = PhotoZoomMath.toggleDoubleTapZoom(scale)
-                                if (nextScale <= PhotoZoomMath.MIN_PHOTO_ZOOM + 0.01f) {
-                                    updateZoom(PhotoZoomMath.MIN_PHOTO_ZOOM, 0f, 0f, showBadge = true)
-                                } else {
-                                    val centerX = containerSize.width / 2f
-                                    val centerY = containerSize.height / 2f
-                                    val focusOffsetX = (centerX - lastSinglePos.x) * (nextScale - 1f)
-                                    val focusOffsetY = (centerY - lastSinglePos.y) * (nextScale - 1f)
-                                    updateZoom(nextScale, focusOffsetX, focusOffsetY, showBadge = true)
-                                }
-                            } else {
-                                lastTapTimeMs = now
-                                lastTapPosition = lastSinglePos
-                            }
-                        }
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            val viewerContext = LocalContext.current
-            val fullPhotoRequest = remember(photo.id, photo.mediaUri) {
-                ImageRequest.Builder(viewerContext)
-                    .data(photo.mediaUri)
-                    .size(2560)
-                    .precision(Precision.INEXACT)
-                    .allowRgb565(true)
-                    .memoryCacheKey("full_photo_${photo.id}")
-                    .build()
-            }
-            AsyncImage(
-                model = fullPhotoRequest,
-                contentDescription = stringResource(R.string.cd_full_photo_preview),
-                contentScale = ContentScale.Fit,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offsetX,
-                        translationY = offsetY,
-                    )
-                    .testTag("full_photo_image"),
-            )
+                    .clipToBounds()
+                    .onSizeChanged { size ->
+                        if (isCurrentPage) {
+                            containerSize = size
+                            val (cx, cy) = PhotoZoomMath.clampPanOffset(
+                                offsetX = offsetX,
+                                offsetY = offsetY,
+                                scale = scale,
+                                containerWidth = size.width.toFloat(),
+                                containerHeight = size.height.toFloat(),
+                            )
+                            offsetX = cx
+                            offsetY = cy
+                        }
+                    }
+                    .pointerInput(pagePhoto.id, isCurrentPage) {
+                        if (!isCurrentPage) return@pointerInput
+                        var lastTapTimeMs = 0L
+                        var lastTapPosition = Offset.Zero
+
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            val touchSlop = viewConfiguration.touchSlop
+                            val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
+                            var hadMultiTouch = false
+                            var didPan = false
+                            var totalPan = Offset.Zero
+                            var lastSinglePos = firstDown.position
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressedChanges = event.changes.filter { it.pressed }
+                                if (pressedChanges.isEmpty()) {
+                                    break
+                                }
+
+                                if (pressedChanges.size >= 2) {
+                                    hadMultiTouch = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    if (zoomChange != 1f || panChange != Offset.Zero) {
+                                        val (nextScale, nextX, nextY) = PhotoZoomMath.calculateFocalPinchTransform(
+                                            currentScale = scale,
+                                            currentOffsetX = offsetX,
+                                            currentOffsetY = offsetY,
+                                            zoomChange = zoomChange,
+                                            panX = panChange.x,
+                                            panY = panChange.y,
+                                            centroidX = if (centroid.isSpecified) centroid.x else containerSize.width / 2f,
+                                            centroidY = if (centroid.isSpecified) centroid.y else containerSize.height / 2f,
+                                            containerWidth = containerSize.width.toFloat(),
+                                            containerHeight = containerSize.height.toFloat(),
+                                        )
+                                        updateZoomImmediate(nextScale, nextX, nextY, showBadge = true)
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                } else if (!hadMultiTouch && pressedChanges.size == 1) {
+                                    val change = pressedChanges.first()
+                                    lastSinglePos = change.position
+                                    val delta = change.position - change.previousPosition
+                                    if (delta != Offset.Zero) {
+                                        totalPan += delta
+                                        if (!didPan && totalPan.getDistance() > touchSlop) {
+                                            didPan = true
+                                        }
+                                        if (didPan && scale > 1.01f) {
+                                            updateZoomImmediate(
+                                                newScale = scale,
+                                                targetOffsetX = offsetX + delta.x,
+                                                targetOffsetY = offsetY + delta.y,
+                                                showBadge = false,
+                                            )
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!hadMultiTouch && !didPan) {
+                                val now = System.currentTimeMillis()
+                                val isDoubleTap = (now - lastTapTimeMs) <= doubleTapTimeout &&
+                                    (lastSinglePos - lastTapPosition).getDistance() <= touchSlop * 4f
+                                if (isDoubleTap) {
+                                    lastTapTimeMs = 0L
+                                    val nextScale = PhotoZoomMath.toggleDoubleTapZoom(scale)
+                                    if (nextScale <= PhotoZoomMath.MIN_PHOTO_ZOOM + 0.01f) {
+                                        animateZoomTo(PhotoZoomMath.MIN_PHOTO_ZOOM, 0f, 0f)
+                                    } else {
+                                        val centerX = containerSize.width / 2f
+                                        val centerY = containerSize.height / 2f
+                                        val focusOffsetX = (centerX - lastSinglePos.x) * (nextScale - 1f)
+                                        val focusOffsetY = (centerY - lastSinglePos.y) * (nextScale - 1f)
+                                        animateZoomTo(nextScale, focusOffsetX, focusOffsetY)
+                                    }
+                                } else {
+                                    lastTapTimeMs = now
+                                    lastTapPosition = lastSinglePos
+                                    val capturedTapTime = now
+                                    coroutineScope.launch {
+                                        delay(doubleTapTimeout + 25L)
+                                        if (lastTapTimeMs == capturedTapTime) {
+                                            chromeVisible = !chromeVisible
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val viewerContext = LocalContext.current
+                val fullPhotoRequest = remember(pagePhoto.id, pagePhoto.mediaUri) {
+                    ImageRequest.Builder(viewerContext)
+                        .data(pagePhoto.mediaUri)
+                        .size(2560)
+                        .precision(Precision.INEXACT)
+                        .allowRgb565(true)
+                        .crossfade(120)
+                        .memoryCacheKey("full_photo_${pagePhoto.id}")
+                        .build()
+                }
+                AsyncImage(
+                    model = fullPhotoRequest,
+                    contentDescription = stringResource(R.string.cd_full_photo_preview),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = pageScale,
+                            scaleY = pageScale,
+                            translationX = pageOffsetX,
+                            translationY = pageOffsetY,
+                        )
+                        .testTag(if (isCurrentPage) "full_photo_image" else "full_photo_image_${pagePhoto.id}"),
+                )
+            }
         }
 
         // Floating live magnification HUD badge while pinching/double-tapping/adjusting zoom
         AnimatedVisibility(
             visible = showZoomBadge,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(180)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -404,293 +540,436 @@ fun FullScreenZoomablePhotoOverlay(
         ) {
             Surface(
                 shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                color = Color.Black.copy(alpha = 0.76f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                 modifier = Modifier.testTag("full_photo_zoom_badge"),
             ) {
                 Text(
                     text = PhotoZoomMath.formatZoomLabel(scale),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
         }
 
-        // Top Bar (Back, Title/Location, Share, Export, Details)
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.78f),
-                            Color.Black.copy(alpha = 0.35f),
-                            Color.Transparent,
-                        ),
-                    ),
-                )
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+        // Top Bar (Back, Title/Location/Coords, Photo Index Counter, Details)
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("full_photo_back_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                            tint = Color.White,
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 4.dp),
-                ) {
-                    Text(
-                        text = photo.displayName.removeSuffix(".jpg"),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.84f),
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Transparent,
+                            ),
+                        ),
                     )
-                    if (subtitle.isNotBlank()) {
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ViewerGlassIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_back),
+                        testTag = "full_photo_back_button",
+                        onClick = onClose,
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 2.dp),
+                    ) {
                         Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.78f),
+                            text = titleText,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                ) {
-                    IconButton(
-                        onClick = onShare,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("full_photo_share_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = stringResource(R.string.detail_share),
-                            tint = Color.White,
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                ) {
-                    IconButton(
-                        onClick = onExport,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("full_photo_export_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = stringResource(R.string.detail_export),
-                            tint = Color.White,
-                        )
-                    }
-                }
-
-                if (onOpenDetails != null) {
-                    Surface(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenDetails)
-                            .testTag("full_photo_details_button"),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = stringResource(R.string.full_photo_details_action),
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        if (subtitleText.isNotBlank()) {
                             Text(
-                                text = stringResource(R.string.full_photo_details_action),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                text = subtitleText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                }
-            }
-        }
 
-        // Bottom Zoom Control Deck (Zoom Out -, Continuous Slider, Zoom In +, Reset)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.55f),
-                            Color.Black.copy(alpha = 0.85f),
-                        ),
-                    ),
-                )
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Black.copy(alpha = 0.68f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val canZoomOut = scale > PhotoZoomMath.MIN_PHOTO_ZOOM + 0.02f
-                        val canZoomIn = scale < PhotoZoomMath.MAX_PHOTO_ZOOM - 0.02f
-
-                        IconButton(
-                            onClick = {
-                                updateZoom(PhotoZoomMath.stepZoomOut(scale), showBadge = true)
-                            },
-                            enabled = canZoomOut,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("full_photo_zoom_out_button"),
+                    if (effectivePhotos.size > 1) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                            modifier = Modifier.testTag("full_photo_counter_pill"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ZoomOut,
-                                contentDescription = stringResource(R.string.cd_zoom_out),
-                                tint = if (canZoomOut) Color.White else Color.White.copy(alpha = 0.35f),
+                            Text(
+                                text = "${pagerState.currentPage + 1} / ${effectivePhotos.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
+                    }
 
-                        Slider(
-                            value = scale,
-                            onValueChange = { nextScale ->
-                                updateZoom(nextScale, showBadge = true)
-                            },
-                            valueRange = PhotoZoomMath.MIN_PHOTO_ZOOM..PhotoZoomMath.MAX_PHOTO_ZOOM,
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("full_photo_zoom_slider"),
-                        )
-
-                        IconButton(
-                            onClick = {
-                                updateZoom(PhotoZoomMath.stepZoomIn(scale), showBadge = true)
-                            },
-                            enabled = canZoomIn,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("full_photo_zoom_in_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ZoomIn,
-                                contentDescription = stringResource(R.string.cd_zoom_in),
-                                tint = if (canZoomIn) Color.White else Color.White.copy(alpha = 0.35f),
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(2.dp))
-
+                    if (onOpenDetails != null) {
                         Surface(
                             modifier = Modifier
                                 .height(48.dp)
                                 .clip(CircleShape)
-                                .clickable {
-                                    updateZoom(PhotoZoomMath.MIN_PHOTO_ZOOM, 0f, 0f, showBadge = true)
-                                }
-                                .testTag("full_photo_zoom_reset_button"),
+                                .clickable(onClick = onOpenDetails)
+                                .testTag("full_photo_details_button"),
                             shape = CircleShape,
-                            color = if (canZoomOut) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                Color.White.copy(alpha = 0.14f)
-                            },
+                            color = MaterialTheme.colorScheme.primary,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (canZoomOut) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = stringResource(R.string.cd_zoom_reset),
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = stringResource(R.string.full_photo_details_action),
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
                                 Text(
-                                    text = PhotoZoomMath.formatZoomLabel(scale),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = if (canZoomOut) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        Color.White
-                                    },
+                                    text = stringResource(R.string.full_photo_details_action),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                 )
                             }
                         }
                     }
-
-                    Text(
-                        text = stringResource(R.string.full_photo_zoom_hint),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(bottom = 2.dp),
-                    )
                 }
             }
         }
+
+        // Bottom Deck: Expandable Zoom Bar, Thumbnail Filmstrip, and Quick Action Bar
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.62f),
+                                Color.Black.copy(alpha = 0.90f),
+                            ),
+                        ),
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Expandable Precision Zoom Slider Bar (auto-appears when zoomed or toggled)
+                AnimatedVisibility(visible = showZoomControls || scale > 1.02f) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 520.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val canZoomOut = scale > PhotoZoomMath.MIN_PHOTO_ZOOM + 0.02f
+                            val canZoomIn = scale < PhotoZoomMath.MAX_PHOTO_ZOOM - 0.02f
+
+                            IconButton(
+                                onClick = {
+                                    animateZoomTo(PhotoZoomMath.stepZoomOut(scale), offsetX, offsetY)
+                                },
+                                enabled = canZoomOut,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("full_photo_zoom_out_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ZoomOut,
+                                    contentDescription = stringResource(R.string.cd_zoom_out),
+                                    tint = if (canZoomOut) Color.White else Color.White.copy(alpha = 0.35f),
+                                )
+                            }
+
+                            Slider(
+                                value = scale,
+                                onValueChange = { nextScale ->
+                                    updateZoomImmediate(nextScale, showBadge = true)
+                                },
+                                valueRange = PhotoZoomMath.MIN_PHOTO_ZOOM..PhotoZoomMath.MAX_PHOTO_ZOOM,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("full_photo_zoom_slider"),
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    animateZoomTo(PhotoZoomMath.stepZoomIn(scale), offsetX, offsetY)
+                                },
+                                enabled = canZoomIn,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("full_photo_zoom_in_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ZoomIn,
+                                    contentDescription = stringResource(R.string.cd_zoom_in),
+                                    tint = if (canZoomIn) Color.White else Color.White.copy(alpha = 0.35f),
+                                )
+                            }
+
+                            Surface(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        animateZoomTo(PhotoZoomMath.MIN_PHOTO_ZOOM, 0f, 0f)
+                                    }
+                                    .testTag("full_photo_zoom_reset_button"),
+                                shape = CircleShape,
+                                color = if (canZoomOut) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.White.copy(alpha = 0.14f)
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (canZoomOut) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = stringResource(R.string.cd_zoom_reset),
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = PhotoZoomMath.formatZoomLabel(scale),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (canZoomOut) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            Color.White
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Interactive Filmstrip Scrubber when browsing multiple photos
+                if (effectivePhotos.size > 1) {
+                    val stripContext = LocalContext.current
+                    LazyRow(
+                        state = filmstripListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .testTag("full_photo_filmstrip"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        itemsIndexed(
+                            items = effectivePhotos,
+                            key = { _, item -> item.id },
+                        ) { index, item ->
+                            val isSelected = index == pagerState.currentPage
+                            val thumbRequest = remember(item.id, item.mediaUri) {
+                                ImageRequest.Builder(stripContext)
+                                    .data(item.mediaUri)
+                                    .size(128, 128)
+                                    .precision(Precision.INEXACT)
+                                    .scale(Scale.FILL)
+                                    .allowRgb565(true)
+                                    .memoryCacheKey("filmstrip_${item.id}")
+                                    .build()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isSelected) 50.dp else 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color.White.copy(alpha = 0.24f)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(index)
+                                        }
+                                    },
+                            ) {
+                                AsyncImage(
+                                    model = thumbRequest,
+                                    contentDescription = stringResource(R.string.cd_photo_thumbnail),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Sleek Quick Action Dock
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 520.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ViewerDockAction(
+                            icon = Icons.Rounded.Share,
+                            label = stringResource(R.string.detail_share),
+                            testTag = "full_photo_share_button",
+                            onClick = onShare,
+                        )
+                        ViewerDockAction(
+                            icon = Icons.Rounded.Download,
+                            label = stringResource(R.string.detail_export),
+                            testTag = "full_photo_export_button",
+                            onClick = onExport,
+                        )
+                        if (onOpenMaps != null && activePhoto.latitude != null && activePhoto.longitude != null) {
+                            ViewerDockAction(
+                                icon = Icons.Rounded.Map,
+                                label = "Maps",
+                                testTag = "full_photo_maps_button",
+                                onClick = onOpenMaps,
+                            )
+                        }
+                        ViewerDockAction(
+                            icon = Icons.Rounded.ZoomIn,
+                            label = PhotoZoomMath.formatZoomLabel(scale),
+                            highlighted = showZoomControls || scale > 1.02f,
+                            testTag = "full_photo_zoom_toggle_button",
+                            onClick = { showZoomControls = !showZoomControls },
+                        )
+                        if (onDelete != null) {
+                            ViewerDockAction(
+                                icon = Icons.Rounded.DeleteOutline,
+                                label = stringResource(R.string.detail_delete),
+                                tint = MaterialTheme.colorScheme.error,
+                                testTag = "full_photo_delete_button",
+                                onClick = onDelete,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViewerGlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.56f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+    ) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag(testTag),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewerDockAction(
+    icon: ImageVector,
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+    highlighted: Boolean = false,
+    tint: Color = Color.White,
+) {
+    val activeTint = if (highlighted) MaterialTheme.colorScheme.primary else tint
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = activeTint,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = activeTint.copy(alpha = 0.92f),
+            maxLines = 1,
+        )
     }
 }

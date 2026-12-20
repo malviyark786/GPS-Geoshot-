@@ -25,9 +25,9 @@ import java.util.Locale
 
 object PhotoShareExportHelper {
 
-    private const val BRAND_NAME = "GPS Geoshot"
+    private const val BRAND_NAME = "GPS GeoShot"
     private const val BRAND_TAGLINE = "Capture. Locate. Verify."
-    private const val FILE_PREFIX = "GPSGeoshot"
+    private const val FILE_PREFIX = "GPSGeoShot"
 
     fun resolveShareableUri(context: Context, mediaUri: String): Uri? {
         val parsed = runCatching { Uri.parse(mediaUri) }.getOrNull() ?: return null
@@ -52,7 +52,7 @@ object PhotoShareExportHelper {
                 }.getOrElse {
                     // Fallback: copy to cache/exports so FileProvider can always grant read permission
                     runCatching {
-                        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                        val exportDir = prepareExportCacheDir(context)
                         val cachedCopy = File(exportDir, file.name)
                         file.copyTo(cachedCopy, overwrite = true)
                         FileProvider.getUriForFile(context, authority, cachedCopy)
@@ -66,7 +66,7 @@ object PhotoShareExportHelper {
     private fun copyStreamToShareCache(context: Context, sourceUri: Uri): Uri? {
         val authority = "${context.packageName}.fileprovider"
         return runCatching {
-            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val exportDir = prepareExportCacheDir(context)
             val tempFile = File(exportDir, "${FILE_PREFIX}_share_${System.currentTimeMillis()}.jpg")
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
@@ -75,6 +75,19 @@ object PhotoShareExportHelper {
             } ?: return null
             FileProvider.getUriForFile(context, authority, tempFile)
         }.getOrNull()
+    }
+
+    internal fun prepareExportCacheDir(context: Context): File {
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val cutoffMillis = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        runCatching {
+            exportDir.listFiles()?.forEach { candidate ->
+                if (candidate.isFile && candidate.lastModified() < cutoffMillis) {
+                    candidate.delete()
+                }
+            }
+        }
+        return exportDir
     }
 
     fun buildShareTitle(photo: GpsPhotoEntity): String {
@@ -95,9 +108,6 @@ object PhotoShareExportHelper {
             .joinToString(", ")
         return buildList {
             add("$BRAND_NAME – $BRAND_TAGLINE")
-            if (photo.surveyNumber.isNotBlank()) {
-                add("Survey No: ${photo.surveyNumber}")
-            }
             if (photo.latitude != null && photo.longitude != null) {
                 add("GPS: ${GeoFormatters.formatDecimalPair(photo.latitude, photo.longitude)}")
                 add(
@@ -182,7 +192,7 @@ object PhotoShareExportHelper {
             if (clipData == null) {
                 clipData = ClipData.newRawUri(photo.displayName, uri)
             } else {
-                clipData?.addItem(ClipData.Item(uri))
+                clipData.addItem(ClipData.Item(uri))
             }
         }
 
@@ -251,19 +261,25 @@ object PhotoShareExportHelper {
                             MediaStore.Images.Media.RELATIVE_PATH,
                             "${Environment.DIRECTORY_PICTURES}/$FILE_PREFIX/Exports",
                         )
+                        put(MediaStore.Images.Media.DATE_TAKEN, photo.capturedAtMillis)
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                     val resolver = context.contentResolver
                     val destUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                         ?: error("Unable to create export file in device gallery")
 
-                    resolver.openOutputStream(destUri)?.use { output ->
-                        input.copyTo(output)
-                    } ?: error("Unable to write exported photo")
+                    try {
+                        resolver.openOutputStream(destUri)?.use { output ->
+                            input.copyTo(output)
+                        } ?: error("Unable to write exported photo")
 
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(destUri, values, null, null)
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        resolver.update(destUri, values, null, null)
+                    } catch (err: Throwable) {
+                        runCatching { resolver.delete(destUri, null, null) }
+                        throw err
+                    }
 
                     "Saved to Pictures/$FILE_PREFIX/Exports/$exportName"
                 } else {
@@ -302,6 +318,75 @@ object PhotoShareExportHelper {
             }
             "Photo exported to selected location"
         }
+    }
+
+    fun buildVerificationReportText(photo: GpsPhotoEntity): String {
+        val fullAddress = listOf(photo.addressLine, photo.localityLine)
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
+        val decimal = GeoFormatters.formatDecimalPair(photo.latitude, photo.longitude)
+        val dms = GeoFormatters.formatCoordinates(
+            photo.latitude,
+            photo.longitude,
+            com.example.data.CoordinateFormat.DMS,
+        )
+        val plusCode = if (photo.latitude != null && photo.longitude != null) {
+            GeoFormatters.encodePlusCode(photo.latitude, photo.longitude)
+        } else {
+            "—"
+        }
+        val capturedAt = GeoFormatters.formatTimestamp(
+            photo.capturedAtMillis,
+            com.example.data.TimestampFormat.FULL_DAY_TZ,
+        )
+        val altitude = GeoFormatters.formatAltitude(
+            photo.altitudeMeters,
+            com.example.data.UnitSystem.METRIC,
+        )
+        val heading = GeoFormatters.formatCompass(photo.headingDegrees)
+        val accuracy = GeoFormatters.formatAccuracy(
+            photo.accuracyMeters,
+            com.example.data.UnitSystem.METRIC,
+        )
+        return buildString {
+            appendLine("=== $BRAND_NAME – GPS VERIFICATION REPORT ===")
+            appendLine("File: ${photo.displayName}")
+            appendLine("Captured: $capturedAt")
+            appendLine("Coordinates (Decimal): $decimal")
+            appendLine("Coordinates (DMS): $dms")
+            appendLine("Plus Code: $plusCode")
+            if (photo.latitude != null && photo.longitude != null) {
+                appendLine(
+                    String.format(
+                        Locale.US,
+                        "Google Maps: https://maps.google.com/?q=%.6f,%.6f",
+                        photo.latitude,
+                        photo.longitude,
+                    ),
+                )
+            }
+            if (fullAddress.isNotBlank()) {
+                appendLine("Address: $fullAddress")
+            }
+            appendLine("Altitude: $altitude | Heading: $heading | Accuracy: $accuracy")
+            if (photo.note.isNotBlank()) {
+                appendLine("Field Note: ${photo.note}")
+            }
+            appendLine("Verified with $BRAND_NAME ($BRAND_TAGLINE)")
+        }
+    }
+
+    fun shareVerificationReport(context: Context, photo: GpsPhotoEntity): Result<Unit> = runCatching {
+        val reportText = buildVerificationReportText(photo)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "${buildShareTitle(photo)} – GPS Verification Report")
+            putExtra(Intent.EXTRA_TEXT, reportText)
+        }
+        val chooser = Intent.createChooser(sendIntent, "Export GPS Verification Report").apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     }
 
     private fun openPhotoInputStream(context: Context, mediaUri: String): InputStream? {

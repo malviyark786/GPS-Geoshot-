@@ -9,7 +9,6 @@ import java.util.TimeZone
  */
 data class FormattedStampOverlay(
     val customTag: String,
-    val surveyText: String,
     val revenueText: String,
     val coordsText: String,
     val addressLine1: String,
@@ -32,12 +31,6 @@ object StampOverlayFormatter {
             ""
         }
 
-        val effectiveSurvey = resolveEffectiveSurveyNumber(telemetry, config)
-        val surveyText = if (effectiveSurvey.isNotEmpty()) {
-            "${resolveSurveyLabelPrefix(telemetry, config)}: $effectiveSurvey"
-        } else {
-            ""
-        }
         val revenueText = buildRevenueSummaryLine(telemetry, config)
 
         val coordsText = if (config.showCoordinates) {
@@ -78,7 +71,6 @@ object StampOverlayFormatter {
 
         return FormattedStampOverlay(
             customTag = customTag,
-            surveyText = surveyText,
             revenueText = revenueText,
             coordsText = coordsText,
             addressLine1 = addr1,

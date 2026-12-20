@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.font.FontWeight
@@ -37,15 +39,32 @@ import com.example.data.StampOverlayFormatter
 import com.example.data.StampStyle
 import com.example.ui.theme.LocalGeoLensColors
 
+private const val BRAND_APP_NAME = "GPS GeoShot"
+
 private val PhotoOverlayShadow = Shadow(
     color = Color.Black.copy(alpha = 0.88f),
     offset = Offset(0f, 1.5f),
     blurRadius = 6f,
 )
 
-private val OverlayBgFieldCard = Color.Black.copy(alpha = 0.58f)
-private val OverlayBgSurveyStrip = Color.Black.copy(alpha = 0.62f)
-private val OverlayBgMinimalHud = Color.Black.copy(alpha = 0.54f)
+private val OverlayBgFieldCard = Brush.verticalGradient(
+    colors = listOf(
+        Color.Black.copy(alpha = 0.50f),
+        Color.Black.copy(alpha = 0.72f),
+    ),
+)
+private val OverlayBgSurveyStrip = Brush.verticalGradient(
+    colors = listOf(
+        Color.Black.copy(alpha = 0.56f),
+        Color.Black.copy(alpha = 0.76f),
+    ),
+)
+private val OverlayBgMinimalHud = Brush.verticalGradient(
+    colors = listOf(
+        Color.Black.copy(alpha = 0.44f),
+        Color.Black.copy(alpha = 0.68f),
+    ),
+)
 
 @Composable
 fun LiveStampOverlay(
@@ -65,6 +84,42 @@ fun LiveStampOverlay(
 }
 
 @Composable
+private fun BrandAndDateHeader(
+    brandText: String,
+    timestampText: String,
+    showBrandIcon: Boolean = true,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (showBrandIcon) {
+                Icon(
+                    imageVector = Icons.Rounded.GpsFixed,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = brandText,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = PhotoOverlayShadow,
+                ),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (timestampText.isNotBlank()) {
+            TimestampOverlayRow(text = timestampText)
+        }
+    }
+}
+
+@Composable
 private fun FieldCardStamp(
     telemetry: GpsTelemetry,
     config: StampConfig,
@@ -75,9 +130,14 @@ private fun FieldCardStamp(
     val coords = lines.coordsText
     val locationLine1 = lines.addressLine1
     val locationLine2 = lines.addressLine2
-    val surveyText = lines.surveyText
     val revenueText = lines.revenueText
     val metrics = lines.metricsLine
+
+    val brandHeader = if (config.showCustomTag && config.customTag.isNotBlank()) {
+        "$BRAND_APP_NAME  •  ${config.customTag.trim().uppercase()}"
+    } else {
+        BRAND_APP_NAME
+    }
 
     Box(
         modifier = modifier
@@ -103,23 +163,18 @@ private fun FieldCardStamp(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (config.showCustomTag && config.customTag.isNotBlank()) {
+                BrandAndDateHeader(
+                    brandText = brandHeader,
+                    timestampText = lines.timestampText,
+                )
+                if (config.showCoordinates) {
                     Text(
-                        text = config.customTag.uppercase(),
-                        style = MaterialTheme.typography.labelLarge.copy(shadow = PhotoOverlayShadow),
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (surveyText.isNotBlank()) {
-                    Text(
-                        text = surveyText,
+                        text = coords,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
                             shadow = PhotoOverlayShadow,
                         ),
-                        color = MaterialTheme.colorScheme.tertiary,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -131,19 +186,7 @@ private fun FieldCardStamp(
                             fontWeight = FontWeight.SemiBold,
                             shadow = PhotoOverlayShadow,
                         ),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.96f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (config.showCoordinates) {
-                    Text(
-                        text = coords,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            shadow = PhotoOverlayShadow,
-                        ),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.tertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -178,12 +221,6 @@ private fun FieldCardStamp(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (lines.timestampText.isNotBlank()) {
-                    TimestampOverlayRow(
-                        text = lines.timestampText,
-                        suffix = "GPS GEOSHOT",
-                    )
-                }
             }
 
             if (config.showCompass) {
@@ -205,7 +242,6 @@ private fun SurveyStripStamp(
     val coords = lines.coordsText
     val locationLine1 = lines.addressLine1
     val locationLine2 = lines.addressLine2
-    val surveyText = lines.surveyText
     val revenueText = lines.revenueText
     val metrics = lines.metricsLine
 
@@ -217,35 +253,14 @@ private fun SurveyStripStamp(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         val header = if (config.showCustomTag && config.customTag.isNotBlank()) {
-            "GPS GEOSHOT SURVEY  •  ${config.customTag.uppercase()}"
+            "$BRAND_APP_NAME  •  ${config.customTag.trim().uppercase()}"
         } else {
-            "GPS GEOSHOT  –  CAPTURE. LOCATE. VERIFY."
+            "$BRAND_APP_NAME  –  Capture. Locate. Verify."
         }
-        Text(
-            text = header,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                shadow = PhotoOverlayShadow,
-            ),
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        BrandAndDateHeader(
+            brandText = header,
+            timestampText = lines.timestampText,
         )
-        val combinedSurvey = listOf(surveyText, revenueText)
-            .filter { it.isNotBlank() }
-            .joinToString("  •  ")
-        if (combinedSurvey.isNotBlank()) {
-            Text(
-                text = combinedSurvey,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    shadow = PhotoOverlayShadow,
-                ),
-                color = MaterialTheme.colorScheme.tertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
         if (config.showCoordinates) {
             Text(
                 text = coords,
@@ -254,6 +269,18 @@ private fun SurveyStripStamp(
                     shadow = PhotoOverlayShadow,
                 ),
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (revenueText.isNotBlank()) {
+            Text(
+                text = revenueText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = PhotoOverlayShadow,
+                ),
+                color = MaterialTheme.colorScheme.tertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -279,9 +306,6 @@ private fun SurveyStripStamp(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (lines.timestampText.isNotBlank()) {
-            TimestampOverlayRow(text = lines.timestampText)
-        }
     }
 }
 
@@ -295,9 +319,14 @@ private fun MinimalHudStamp(
     val coords = lines.coordsText
     val locationLine1 = lines.addressLine1
     val locationLine2 = lines.addressLine2
-    val surveyText = lines.surveyText
     val revenueText = lines.revenueText
     val metrics = lines.metricsLine
+
+    val brandHeader = if (config.showCustomTag && config.customTag.isNotBlank()) {
+        "$BRAND_APP_NAME  •  ${config.customTag.trim().uppercase()}"
+    } else {
+        BRAND_APP_NAME
+    }
 
     Column(
         modifier = modifier
@@ -306,26 +335,20 @@ private fun MinimalHudStamp(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (config.showCustomTag && config.customTag.isNotBlank()) {
+        BrandAndDateHeader(
+            brandText = brandHeader,
+            timestampText = lines.timestampText,
+            showBrandIcon = false,
+        )
+        if (config.showCoordinates) {
             Text(
-                text = config.customTag.uppercase(),
-                style = MaterialTheme.typography.labelMedium.copy(
+                text = coords,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
                     fontWeight = FontWeight.Bold,
                     shadow = PhotoOverlayShadow,
                 ),
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (surveyText.isNotBlank()) {
-            Text(
-                text = surveyText,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    shadow = PhotoOverlayShadow,
-                ),
-                color = MaterialTheme.colorScheme.tertiary,
+                color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -337,20 +360,7 @@ private fun MinimalHudStamp(
                     fontWeight = FontWeight.SemiBold,
                     shadow = PhotoOverlayShadow,
                 ),
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (config.showCoordinates) {
-            Text(
-                text = coords,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                    fontWeight = FontWeight.Bold,
-                    shadow = PhotoOverlayShadow,
-                ),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.tertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -385,9 +395,6 @@ private fun MinimalHudStamp(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (lines.timestampText.isNotBlank()) {
-            TimestampOverlayRow(text = lines.timestampText)
-        }
     }
 }
 
@@ -401,7 +408,6 @@ private fun ExpeditionBadgeStamp(
     val coords = lines.coordsText
     val locationLine1 = lines.addressLine1
     val locationLine2 = lines.addressLine2
-    val surveyText = lines.surveyText
     val revenueText = lines.revenueText
     val metrics = lines.metricsLine
 
@@ -413,41 +419,15 @@ private fun ExpeditionBadgeStamp(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         val badgeTitle = if (config.showCustomTag && config.customTag.isNotBlank()) {
-            "▲  ${config.customTag.uppercase()}"
+            "▲  $BRAND_APP_NAME  •  ${config.customTag.trim().uppercase()}"
         } else {
-            "▲  GPS GEOSHOT EXPEDITION"
+            "▲  $BRAND_APP_NAME"
         }
-        Text(
-            text = badgeTitle,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                shadow = PhotoOverlayShadow,
-            ),
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        BrandAndDateHeader(
+            brandText = badgeTitle,
+            timestampText = lines.timestampText,
+            showBrandIcon = false,
         )
-        if (surveyText.isNotBlank()) {
-            Text(
-                text = surveyText,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    shadow = PhotoOverlayShadow,
-                ),
-                color = MaterialTheme.colorScheme.tertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (revenueText.isNotBlank()) {
-            Text(
-                text = revenueText,
-                style = MaterialTheme.typography.labelSmall.copy(shadow = PhotoOverlayShadow),
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
         if (config.showCoordinates) {
             Text(
                 text = coords,
@@ -456,6 +436,15 @@ private fun ExpeditionBadgeStamp(
                     shadow = PhotoOverlayShadow,
                 ),
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (revenueText.isNotBlank()) {
+            Text(
+                text = revenueText,
+                style = MaterialTheme.typography.labelSmall.copy(shadow = PhotoOverlayShadow),
+                color = MaterialTheme.colorScheme.tertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -481,9 +470,6 @@ private fun ExpeditionBadgeStamp(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (lines.timestampText.isNotBlank()) {
-            TimestampOverlayRow(text = lines.timestampText)
         }
     }
 }

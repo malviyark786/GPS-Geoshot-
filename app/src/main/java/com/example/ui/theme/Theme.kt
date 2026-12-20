@@ -13,9 +13,9 @@ data class GeoLensExtendedColors(
     val gpsLock: Color = GpsTeal,
     val gpsLockContainer: Color = GpsTealContainer,
     val signalAmber: Color = SignalAmber,
-    val hudScrim: Color = Color(0xB80B0E11),
-    val hudBorder: Color = Color(0x40ECEAE4),
-    val crosshair: Color = Color(0x66F5A623),
+    val hudScrim: Color = Color(0xC4090C10),
+    val hudBorder: Color = Color(0x38F0EEE8),
+    val crosshair: Color = Color(0x66F5AD27),
 )
 
 val LocalGeoLensColors = staticCompositionLocalOf { GeoLensExtendedColors() }
@@ -41,9 +41,9 @@ private val GeoLensDarkColorScheme = darkColorScheme(
     surfaceContainerLow = DeepSlate,
     surfaceContainer = SurfaceSlate,
     surfaceContainerHigh = ElevatedSlate,
-    surfaceContainerHighest = Color(0xFF2B353F),
+    surfaceContainerHighest = Color(0xFF2A3542),
     outline = OutlineSlate,
-    outlineVariant = Color(0xFF242E36),
+    outlineVariant = Color(0xFF232D37),
     error = AlertCoral,
     onError = Color(0xFF2B0703),
     errorContainer = AlertCoralContainer,

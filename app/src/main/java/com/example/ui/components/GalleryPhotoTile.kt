@@ -69,8 +69,8 @@ fun GalleryPhotoTile(
 ) {
     val context = LocalContext.current
     val extended = LocalGeoLensColors.current
-    val cornerRadius = if (compact) 14.dp else 18.dp
-    val targetPx = if (compact) 320 else 520
+    val cornerRadius = if (compact) 8.dp else 18.dp
+    val targetPx = if (compact) 240 else 520
 
     val imageRequest = remember(photo.mediaUri, photo.id, targetPx) {
         ImageRequest.Builder(context)
@@ -98,6 +98,16 @@ fun GalleryPhotoTile(
             .ifBlank { photo.addressLine }
             .ifBlank { GeoFormatters.formatDecimalPair(photo.latitude, photo.longitude) }
     }
+    val coordsLabel = remember(photo.latitude, photo.longitude) {
+        if (photo.latitude != null && photo.longitude != null) {
+            GeoFormatters.formatDecimalPair(photo.latitude, photo.longitude)
+        } else {
+            null
+        }
+    }
+    val shortDateLabel = remember(photo.capturedAtMillis) {
+        GeoFormatters.formatShortDate(photo.capturedAtMillis)
+    }
 
     val borderColor = when {
         isSelected -> MaterialTheme.colorScheme.primary
@@ -116,7 +126,10 @@ fun GalleryPhotoTile(
             .testTag("photo_card_${photo.id}"),
         shape = RoundedCornerShape(cornerRadius),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(if (isSelected) 2.5.dp else 1.dp, borderColor),
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else if (compact) 0.5.dp else 1.dp,
+            color = borderColor,
+        ),
     ) {
         Box(
             modifier = Modifier
@@ -135,23 +148,23 @@ fun GalleryPhotoTile(
                 )
             }
 
-            // Bottom gradient scrim for legible telemetry
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (compact) 48.dp else 108.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.surfaceContainerLowest.copy(
-                                    alpha = if (compact) 0.86f else 0.93f,
+            // Bottom gradient scrim for legible telemetry (expanded cards only)
+            if (!compact) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(108.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.93f),
                                 ),
                             ),
                         ),
-                    ),
-            )
+                )
+            }
 
             // Selection dim scrim
             if (isSelected) {
@@ -162,52 +175,57 @@ fun GalleryPhotoTile(
                 )
             }
 
-            // Top-start GPS / Distance badge
+            // Top-start GPS indicator (tiny clean dot in 5-column mode; pill in expanded mode)
             if (photo.latitude != null && photo.longitude != null) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(if (compact) 6.dp else 8.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    color = extended.hudScrim,
-                    border = BorderStroke(
-                        1.dp,
-                        if (distanceLabel != null) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                        } else {
-                            extended.gpsLock.copy(alpha = 0.45f)
-                        },
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(
-                            horizontal = if (compact) 5.dp else 7.dp,
-                            vertical = if (compact) 3.dp else 4.dp,
-                        ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.LocationOn,
-                            contentDescription = null,
-                            tint = if (distanceLabel != null) {
-                                MaterialTheme.colorScheme.primary
+                if (compact) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(4.dp)
+                            .size(8.dp),
+                        shape = CircleShape,
+                        color = extended.gpsLock,
+                        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.65f)),
+                    ) {}
+                } else {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        color = extended.hudScrim,
+                        border = BorderStroke(
+                            1.dp,
+                            if (distanceLabel != null) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
                             } else {
-                                extended.gpsLock
+                                extended.gpsLock.copy(alpha = 0.45f)
                             },
-                            modifier = Modifier.size(if (compact) 10.dp else 12.dp),
-                        )
-                        if (distanceLabel != null) {
-                            Text(
-                                text = distanceLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = if (distanceLabel != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    extended.gpsLock
+                                },
+                                modifier = Modifier.size(12.dp),
                             )
-                        } else if (!compact) {
                             Text(
-                                text = "GPS",
+                                text = distanceLabel ?: "GPS",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = extended.gpsLock,
+                                color = if (distanceLabel != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    extended.gpsLock
+                                },
                             )
                         }
                     }
@@ -219,8 +237,8 @@ fun GalleryPhotoTile(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(if (compact) 6.dp else 8.dp)
-                        .size(26.dp),
+                        .padding(if (compact) 4.dp else 8.dp)
+                        .size(if (compact) 20.dp else 26.dp),
                     shape = CircleShape,
                     color = if (isSelected) {
                         MaterialTheme.colorScheme.primary
@@ -241,7 +259,7 @@ fun GalleryPhotoTile(
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(if (compact) 15.dp else 20.dp),
                         )
                     }
                 }
@@ -271,27 +289,8 @@ fun GalleryPhotoTile(
                 }
             }
 
-            // Bottom metadata overlay
-            if (compact) {
-                val compactLabel = when {
-                    photo.surveyNumber.isNotBlank() -> "SY:${photo.surveyNumber}"
-                    else -> GeoFormatters.formatShortDate(photo.capturedAtMillis)
-                }
-                Text(
-                    text = compactLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (photo.surveyNumber.isNotBlank()) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 7.dp, vertical = 6.dp),
-                )
-            } else {
+            // Bottom metadata overlay (shown on expanded cards; date headers label 5-column groups)
+            if (!compact) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -299,15 +298,6 @@ fun GalleryPhotoTile(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (photo.surveyNumber.isNotBlank()) {
-                        Text(
-                            text = "SY.NO: ${photo.surveyNumber}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.tertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     Text(
                         text = locationLabel,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -315,9 +305,9 @@ fun GalleryPhotoTile(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (photo.latitude != null && photo.longitude != null) {
+                    if (coordsLabel != null) {
                         Text(
-                            text = GeoFormatters.formatDecimalPair(photo.latitude, photo.longitude),
+                            text = coordsLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -325,7 +315,7 @@ fun GalleryPhotoTile(
                         )
                     }
                     Text(
-                        text = GeoFormatters.formatShortDate(photo.capturedAtMillis),
+                        text = shortDateLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

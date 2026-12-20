@@ -27,18 +27,15 @@ class StampPreferencesRepository(private val context: Context) {
         val SHOW_ACCURACY = booleanPreferencesKey("show_accuracy")
         val SHOW_TIMESTAMP = booleanPreferencesKey("show_timestamp")
         val TIMESTAMP_FORMAT = stringPreferencesKey("timestamp_format")
-        val SHOW_SURVEY_NUMBER = booleanPreferencesKey("show_survey_number")
-        val AUTO_FETCH_SURVEY_NUMBER = booleanPreferencesKey("auto_fetch_survey_number")
-        val SURVEY_NUMBER = stringPreferencesKey("survey_number")
-        val SURVEY_SUB_DIVISION = stringPreferencesKey("survey_sub_division")
-        val SURVEY_VILLAGE_OVERRIDE = stringPreferencesKey("survey_village_override")
-        val SURVEY_SEARCH_RADIUS = stringPreferencesKey("survey_search_radius")
-        val INCLUDE_PLOT_REF_FALLBACK = booleanPreferencesKey("include_plot_ref_fallback")
         val SHOW_REVENUE_DETAILS = booleanPreferencesKey("show_revenue_details")
-        val CUSTOM_GIS_ENDPOINT = stringPreferencesKey("custom_gis_endpoint")
         val SHOW_CUSTOM_TAG = booleanPreferencesKey("show_custom_tag")
         val CUSTOM_TAG = stringPreferencesKey("custom_tag")
         val CAMERA_FLASH_MODE = stringPreferencesKey("camera_flash_mode")
+        val CAMERA_GRID_ENABLED = booleanPreferencesKey("camera_grid_enabled")
+        val CAMERA_HORIZON_LEVEL_ENABLED = booleanPreferencesKey("camera_horizon_level_enabled")
+        val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
+        val AUTO_PREVIEW_AFTER_CAPTURE = booleanPreferencesKey("auto_preview_after_capture")
+        val GUEST_MODE_SKIPPED_SIGN_IN = booleanPreferencesKey("guest_mode_skipped_sign_in")
     }
 
     val stampConfig: Flow<StampConfig> = context.stampPreferencesDataStore.data.map { prefs ->
@@ -61,17 +58,7 @@ class StampPreferencesRepository(private val context: Context) {
             timestampFormat = prefs[Keys.TIMESTAMP_FORMAT]?.let { name ->
                 TimestampFormat.entries.firstOrNull { it.name == name }
             } ?: TimestampFormat.FULL_DAY_TZ,
-            showSurveyNumber = prefs[Keys.SHOW_SURVEY_NUMBER] ?: true,
-            autoFetchSurveyNumber = prefs[Keys.AUTO_FETCH_SURVEY_NUMBER] ?: true,
-            surveyNumber = prefs[Keys.SURVEY_NUMBER] ?: "",
-            surveySubDivision = prefs[Keys.SURVEY_SUB_DIVISION] ?: "",
-            surveyVillageOverride = prefs[Keys.SURVEY_VILLAGE_OVERRIDE] ?: "",
-            surveySearchRadius = prefs[Keys.SURVEY_SEARCH_RADIUS]?.let { name ->
-                SurveySearchRadius.entries.firstOrNull { it.name == name }
-            } ?: SurveySearchRadius.MEDIUM,
-            includePlotRefFallback = prefs[Keys.INCLUDE_PLOT_REF_FALLBACK] ?: true,
             showRevenueDetails = prefs[Keys.SHOW_REVENUE_DETAILS] ?: true,
-            customGisEndpoint = prefs[Keys.CUSTOM_GIS_ENDPOINT] ?: "",
             showCustomTag = prefs[Keys.SHOW_CUSTOM_TAG] ?: false,
             customTag = prefs[Keys.CUSTOM_TAG] ?: "",
         )
@@ -81,6 +68,26 @@ class StampPreferencesRepository(private val context: Context) {
         prefs[Keys.CAMERA_FLASH_MODE]?.let { name ->
             CameraFlashMode.entries.firstOrNull { it.name == name }
         } ?: CameraFlashMode.AUTO
+    }
+
+    val cameraGridEnabled: Flow<Boolean> = context.stampPreferencesDataStore.data.map { prefs ->
+        prefs[Keys.CAMERA_GRID_ENABLED] ?: true
+    }
+
+    val cameraHorizonLevelEnabled: Flow<Boolean> = context.stampPreferencesDataStore.data.map { prefs ->
+        prefs[Keys.CAMERA_HORIZON_LEVEL_ENABLED] ?: true
+    }
+
+    val hapticFeedbackEnabled: Flow<Boolean> = context.stampPreferencesDataStore.data.map { prefs ->
+        prefs[Keys.HAPTIC_FEEDBACK_ENABLED] ?: true
+    }
+
+    val autoPreviewAfterCapture: Flow<Boolean> = context.stampPreferencesDataStore.data.map { prefs ->
+        prefs[Keys.AUTO_PREVIEW_AFTER_CAPTURE] ?: false
+    }
+
+    val guestModeSkippedSignIn: Flow<Boolean> = context.stampPreferencesDataStore.data.map { prefs ->
+        prefs[Keys.GUEST_MODE_SKIPPED_SIGN_IN] ?: false
     }
 
     suspend fun updateStyle(style: StampStyle) {
@@ -123,40 +130,8 @@ class StampPreferencesRepository(private val context: Context) {
         context.stampPreferencesDataStore.edit { it[Keys.TIMESTAMP_FORMAT] = format.name }
     }
 
-    suspend fun updateShowSurveyNumber(enabled: Boolean) {
-        context.stampPreferencesDataStore.edit { it[Keys.SHOW_SURVEY_NUMBER] = enabled }
-    }
-
-    suspend fun updateAutoFetchSurveyNumber(enabled: Boolean) {
-        context.stampPreferencesDataStore.edit { it[Keys.AUTO_FETCH_SURVEY_NUMBER] = enabled }
-    }
-
-    suspend fun updateSurveyNumber(surveyNumber: String) {
-        context.stampPreferencesDataStore.edit { it[Keys.SURVEY_NUMBER] = surveyNumber }
-    }
-
-    suspend fun updateSurveySubDivision(subDivision: String) {
-        context.stampPreferencesDataStore.edit { it[Keys.SURVEY_SUB_DIVISION] = subDivision }
-    }
-
-    suspend fun updateSurveyVillageOverride(village: String) {
-        context.stampPreferencesDataStore.edit { it[Keys.SURVEY_VILLAGE_OVERRIDE] = village }
-    }
-
-    suspend fun updateSurveySearchRadius(radius: SurveySearchRadius) {
-        context.stampPreferencesDataStore.edit { it[Keys.SURVEY_SEARCH_RADIUS] = radius.name }
-    }
-
-    suspend fun updateIncludePlotRefFallback(enabled: Boolean) {
-        context.stampPreferencesDataStore.edit { it[Keys.INCLUDE_PLOT_REF_FALLBACK] = enabled }
-    }
-
     suspend fun updateShowRevenueDetails(enabled: Boolean) {
         context.stampPreferencesDataStore.edit { it[Keys.SHOW_REVENUE_DETAILS] = enabled }
-    }
-
-    suspend fun updateCustomGisEndpoint(endpoint: String) {
-        context.stampPreferencesDataStore.edit { it[Keys.CUSTOM_GIS_ENDPOINT] = endpoint }
     }
 
     suspend fun updateShowCustomTag(enabled: Boolean) {
@@ -169,5 +144,43 @@ class StampPreferencesRepository(private val context: Context) {
 
     suspend fun updateCameraFlashMode(mode: CameraFlashMode) {
         context.stampPreferencesDataStore.edit { it[Keys.CAMERA_FLASH_MODE] = mode.name }
+    }
+
+    suspend fun updateCameraGridEnabled(enabled: Boolean) {
+        context.stampPreferencesDataStore.edit { it[Keys.CAMERA_GRID_ENABLED] = enabled }
+    }
+
+    suspend fun updateCameraHorizonLevelEnabled(enabled: Boolean) {
+        context.stampPreferencesDataStore.edit { it[Keys.CAMERA_HORIZON_LEVEL_ENABLED] = enabled }
+    }
+
+    suspend fun updateHapticFeedbackEnabled(enabled: Boolean) {
+        context.stampPreferencesDataStore.edit { it[Keys.HAPTIC_FEEDBACK_ENABLED] = enabled }
+    }
+
+    suspend fun updateAutoPreviewAfterCapture(enabled: Boolean) {
+        context.stampPreferencesDataStore.edit { it[Keys.AUTO_PREVIEW_AFTER_CAPTURE] = enabled }
+    }
+
+    suspend fun updateGuestModeSkippedSignIn(skipped: Boolean) {
+        context.stampPreferencesDataStore.edit { it[Keys.GUEST_MODE_SKIPPED_SIGN_IN] = skipped }
+    }
+
+    suspend fun applyCloudStampConfig(config: StampConfig) {
+        context.stampPreferencesDataStore.edit { prefs ->
+            prefs[Keys.STYLE] = config.style.name
+            prefs[Keys.COORD_FORMAT] = config.coordinateFormat.name
+            prefs[Keys.UNIT_SYSTEM] = config.unitSystem.name
+            prefs[Keys.SHOW_COORDS] = config.showCoordinates
+            prefs[Keys.SHOW_ADDRESS] = config.showAddress
+            prefs[Keys.SHOW_ALTITUDE] = config.showAltitude
+            prefs[Keys.SHOW_COMPASS] = config.showCompass
+            prefs[Keys.SHOW_ACCURACY] = config.showAccuracy
+            prefs[Keys.SHOW_TIMESTAMP] = config.showTimestamp
+            prefs[Keys.TIMESTAMP_FORMAT] = config.timestampFormat.name
+            prefs[Keys.SHOW_REVENUE_DETAILS] = config.showRevenueDetails
+            prefs[Keys.SHOW_CUSTOM_TAG] = config.showCustomTag
+            prefs[Keys.CUSTOM_TAG] = config.customTag
+        }
     }
 }

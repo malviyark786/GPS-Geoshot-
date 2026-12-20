@@ -27,6 +27,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -296,6 +297,7 @@ fun CameraZoomControlBar(
                     val isActive = abs(currentZoom - preset) < 0.18f
                     Surface(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .height(34.dp)
                             .clip(CircleShape)
                             .clickable {
@@ -331,6 +333,7 @@ fun CameraZoomControlBar(
                 // Live Zoom Readout Pill (toggles fine zoom slider)
                 Surface(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .height(34.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onToggleSlider)

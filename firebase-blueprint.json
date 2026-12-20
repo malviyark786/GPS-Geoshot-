@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated GPS Geoshot user profile metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name from Google Sign-In." },
+        "email": { "type": "string", "description": "User email address from Google Sign-In." },
+        "photoUrl": { "type": "string", "description": "Profile avatar URL." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when profile was first created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when profile was last updated." }
+      },
+      "required": ["userId", "displayName", "email", "photoUrl", "createdAt", "updatedAt"]
+    },
+    "CloudGeoPhoto": {
+      "title": "CloudGeoPhoto",
+      "description": "Cloud-synced GPS photo telemetry, survey number, address, and field notes (without raw JPEG binary).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "localPhotoId": { "type": "integer", "description": "Device Room primary key ID for correlation." },
+        "displayName": { "type": "string", "description": "Photo filename." },
+        "latitude": { "type": ["number", "null"], "description": "WGS84 latitude in degrees." },
+        "longitude": { "type": ["number", "null"], "description": "WGS84 longitude in degrees." },
+        "altitudeMeters": { "type": ["number", "null"], "description": "Altitude in meters above sea level." },
+        "accuracyMeters": { "type": ["number", "null"], "description": "Horizontal GPS accuracy in meters." },
+        "headingDegrees": { "type": "number", "description": "Compass azimuth heading in degrees (0..360)." },
+        "addressLine": { "type": "string", "description": "Reverse-geocoded street address." },
+        "localityLine": { "type": "string", "description": "Locality / district / state summary." },
+        "city": { "type": "string", "description": "Resolved city name." },
+        "region": { "type": "string", "description": "Resolved state or region name." },
+        "surveyNumber": { "type": "string", "description": "Manual or auto-fetched land survey number." },
+        "note": { "type": "string", "description": "User-authored field note." },
+        "stampStyle": { "type": "string", "description": "Stamp overlay style used when capturing." },
+        "capturedAtMillis": { "type": "integer", "description": "Epoch milliseconds when photo was captured." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server last-updated timestamp." }
+      },
+      "required": [
+        "userId",
+        "localPhotoId",
+        "displayName",
+        "latitude",
+        "longitude",
+        "altitudeMeters",
+        "accuracyMeters",
+        "headingDegrees",
+        "addressLine",
+        "localityLine",
+        "city",
+        "region",
+        "surveyNumber",
+        "note",
+        "stampStyle",
+        "capturedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudStampSettings": {
+      "title": "CloudStampSettings",
+      "description": "Cloud-synced GPS Geoshot Stamp Studio preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "style": { "type": "string", "enum": ["FIELD_CARD", "SURVEY_STRIP", "MINIMAL_HUD", "EXPEDITION_BADGE"] },
+        "coordinateFormat": { "type": "string", "enum": ["DECIMAL", "DMS"] },
+        "unitSystem": { "type": "string", "enum": ["METRIC", "IMPERIAL"] },
+        "showCoordinates": { "type": "boolean" },
+        "showAddress": { "type": "boolean" },
+        "showAltitude": { "type": "boolean" },
+        "showCompass": { "type": "boolean" },
+        "showAccuracy": { "type": "boolean" },
+        "showTimestamp": { "type": "boolean" },
+        "timestampFormat": { "type": "string", "enum": ["FULL_DAY_TZ", "STANDARD_12H", "STANDARD_24H", "ISO_UTC"] },
+        "showSurveyNumber": { "type": "boolean" },
+        "autoFetchSurveyNumber": { "type": "boolean" },
+        "surveyNumber": { "type": "string" },
+        "surveySubDivision": { "type": "string" },
+        "surveyVillageOverride": { "type": "string" },
+        "surveySearchRadius": { "type": "string", "enum": ["TIGHT", "MEDIUM", "WIDE"] },
+        "includePlotRefFallback": { "type": "boolean" },
+        "showRevenueDetails": { "type": "boolean" },
+        "customGisEndpoint": { "type": "string" },
+        "showCustomTag": { "type": "boolean" },
+        "customTag": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "style",
+        "coordinateFormat",
+        "unitSystem",
+        "showCoordinates",
+        "showAddress",
+        "showAltitude",
+        "showCompass",
+        "showAccuracy",
+        "showTimestamp",
+        "timestampFormat",
+        "showSurveyNumber",
+        "autoFetchSurveyNumber",
+        "surveyNumber",
+        "surveySubDivision",
+        "surveyVillageOverride",
+        "surveySearchRadius",
+        "includePlotRefFallback",
+        "showRevenueDetails",
+        "customGisEndpoint",
+        "showCustomTag",
+        "customTag",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document scoped to the signed-in user."
+    },
+    "/users/{userId}/geo_photos/{photoId}": {
+      "schema": { "$ref": "#/entities/CloudGeoPhoto" },
+      "description": "Private geo-tagged photo telemetry, survey records, and field notes."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CloudStampSettings" },
+      "description": "Private Stamp Studio configuration document (settingId = stamp_config)."
+    }
+  }
+}

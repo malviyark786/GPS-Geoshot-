@@ -11,6 +11,9 @@ interface GpsPhotoDao {
     @Query("SELECT * FROM gps_photos ORDER BY capturedAtMillis DESC")
     fun observeAllPhotos(): Flow<List<GpsPhotoEntity>>
 
+    @Query("SELECT * FROM gps_photos ORDER BY capturedAtMillis DESC")
+    suspend fun getAllPhotosSnapshot(): List<GpsPhotoEntity>
+
     @Query("SELECT * FROM gps_photos WHERE id = :id LIMIT 1")
     fun observePhotoById(id: Long): Flow<GpsPhotoEntity?>
 

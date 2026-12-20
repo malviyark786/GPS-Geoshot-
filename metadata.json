@@ -1,5 +1,5 @@
 {
-  "name": "GPS Geoshot",
+  "name": "GPS GeoShot",
   "description": "Capture. Locate. Verify. — precision GPS photo camera app with live coordinate stamping, date and time overlay, compass bearing, altitude telemetry, EXIF geotagging, and geo-tagged photo gallery.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

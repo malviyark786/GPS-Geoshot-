@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -29,12 +31,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -47,7 +53,7 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -86,17 +92,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.example.R
+import com.example.ads.AdManager
+import com.example.ads.GeoShotPremiumManager
 import com.example.data.CoordinateFormat
 import com.example.data.GeoFormatters
+import com.example.service.GisExportFormat
+import com.example.service.GisTrackExporter
 import com.example.service.PhotoShareExportHelper
 import com.example.ui.components.CompassRoseDial
 import com.example.ui.components.FullScreenZoomablePhotoOverlay
+import com.example.ui.components.GisExportRequest
+import com.example.ui.components.GisExportSheet
+import com.example.ui.components.RewardedOfferDialog
 import com.example.ui.theme.LocalGeoLensColors
 import com.example.viewmodel.GeoLensViewModel
 import kotlinx.coroutines.delay
@@ -110,28 +124,38 @@ fun PhotoDetailScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     initialFullScreen: Boolean = false,
+    onFullScreenChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val extended = LocalGeoLensColors.current
-    val photoFlow = remember(photoId) { viewModel.observePhoto(photoId) }
+    val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
+    var activePhotoId by rememberSaveable(photoId) { mutableStateOf(photoId) }
+    val photoFlow = remember(activePhotoId) { viewModel.observePhoto(activePhotoId) }
     val photo by photoFlow.collectAsStateWithLifecycle(initialValue = null)
     val stampConfig by viewModel.stampConfig.collectAsStateWithLifecycle()
     val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
+    val entitlements by GeoShotPremiumManager.entitlements.collectAsStateWithLifecycle()
 
-    var noteDraft by remember(photoId) { mutableStateOf("") }
-    var noteInitialized by remember(photoId) { mutableStateOf(false) }
+    var noteDraft by remember(activePhotoId) { mutableStateOf("") }
+    var noteInitialized by remember(activePhotoId) { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showGisExportSheet by remember { mutableStateOf(false) }
+    var pendingGisSaveRequest by remember { mutableStateOf<GisExportRequest?>(null) }
+    var showRewardedExportDialog by remember { mutableStateOf(false) }
     var showFullScreenPhoto by rememberSaveable(photoId, initialFullScreen) {
         mutableStateOf(initialFullScreen)
+    }
+    LaunchedEffect(showFullScreenPhoto) {
+        onFullScreenChanged(showFullScreenPhoto)
     }
     var openedFullScreenFromDetails by rememberSaveable(photoId) {
         mutableStateOf(false)
     }
-    var loadingGraceElapsed by remember(photoId) { mutableStateOf(false) }
+    var loadingGraceElapsed by remember(activePhotoId) { mutableStateOf(false) }
 
-    LaunchedEffect(photoId) {
+    LaunchedEffect(activePhotoId) {
         loadingGraceElapsed = false
         delay(450L)
         loadingGraceElapsed = true
@@ -143,6 +167,38 @@ fun PhotoDetailScreen(
         val activePhoto = photo
         if (destinationUri != null && activePhoto != null) {
             viewModel.exportPhotoToUri(activePhoto, destinationUri)
+        }
+    }
+
+    val saveKmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(GisExportFormat.KML.mimeType),
+    ) { destUri ->
+        val req = pendingGisSaveRequest
+        pendingGisSaveRequest = null
+        if (destUri != null && req != null) {
+            viewModel.exportGisToUri(
+                destinationUri = destUri,
+                photos = req.photos,
+                format = req.format,
+                documentTitle = req.documentTitle,
+                includeTrack = req.includeTrack,
+            )
+        }
+    }
+
+    val saveGpxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(GisExportFormat.GPX.mimeType),
+    ) { destUri ->
+        val req = pendingGisSaveRequest
+        pendingGisSaveRequest = null
+        if (destUri != null && req != null) {
+            viewModel.exportGisToUri(
+                destinationUri = destUri,
+                photos = req.photos,
+                format = req.format,
+                documentTitle = req.documentTitle,
+                includeTrack = req.includeTrack,
+            )
         }
     }
 
@@ -216,9 +272,43 @@ fun PhotoDetailScreen(
         }
     }
 
+    fun openInMaps() {
+        val lat = currentPhoto.latitude
+        val lng = currentPhoto.longitude
+        if (lat != null && lng != null) {
+            val label = Uri.encode(fullAddress.ifBlank { currentPhoto.displayName })
+            val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($label)")
+            val intent = Intent(Intent.ACTION_VIEW, geoUri)
+            runCatching { context.startActivity(intent) }
+                .onFailure {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.no_maps_app),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+        }
+    }
+
+    val effectivePhotos = remember(allPhotos, currentPhoto) {
+        if (allPhotos.any { it.id == currentPhoto.id }) allPhotos else listOf(currentPhoto)
+    }
+    val currentIndex = remember(effectivePhotos, currentPhoto.id) {
+        effectivePhotos.indexOfFirst { it.id == currentPhoto.id }.coerceAtLeast(0)
+    }
+    val hasMultiplePhotos = effectivePhotos.size > 1
+    val canPrev = currentIndex > 0
+    val canNext = currentIndex in 0 until effectivePhotos.lastIndex
+
     if (showFullScreenPhoto) {
         FullScreenZoomablePhotoOverlay(
             photo = currentPhoto,
+            galleryPhotos = effectivePhotos,
+            onActivePhotoChanged = { swipedPhoto ->
+                if (swipedPhoto.id != activePhotoId) {
+                    activePhotoId = swipedPhoto.id
+                }
+            },
             onClose = {
                 if (openedFullScreenFromDetails || !initialFullScreen) {
                     openedFullScreenFromDetails = false
@@ -233,9 +323,27 @@ fun PhotoDetailScreen(
                 openedFullScreenFromDetails = false
                 showFullScreenPhoto = false
             },
+            onOpenMaps = { openInMaps() },
+            onDelete = { showDeleteDialog = true },
             modifier = modifier.fillMaxSize(),
         )
     } else {
+    val detailPagerState = rememberPagerState(
+        initialPage = currentIndex,
+        pageCount = { effectivePhotos.size },
+    )
+    LaunchedEffect(detailPagerState.currentPage, effectivePhotos) {
+        val pagedPhoto = effectivePhotos.getOrNull(detailPagerState.currentPage)
+        if (pagedPhoto != null && pagedPhoto.id != activePhotoId) {
+            activePhotoId = pagedPhoto.id
+        }
+    }
+    LaunchedEffect(activePhotoId, effectivePhotos) {
+        val targetIdx = effectivePhotos.indexOfFirst { it.id == activePhotoId }
+        if (targetIdx >= 0 && targetIdx != detailPagerState.currentPage) {
+            detailPagerState.scrollToPage(targetIdx)
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -244,12 +352,12 @@ fun PhotoDetailScreen(
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Top Action Bar
+        // Top Action Bar with Prev / Counter / Next quick review controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
@@ -263,11 +371,76 @@ fun PhotoDetailScreen(
                 )
             }
 
-            Text(
-                text = currentPhoto.displayName.removeSuffix(".jpg"),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (hasMultiplePhotos) {
+                IconButton(
+                    onClick = {
+                        if (canPrev) {
+                            coroutineScope.launch {
+                                detailPagerState.animateScrollToPage(currentIndex - 1)
+                            }
+                        }
+                    },
+                    enabled = canPrev,
+                    modifier = Modifier.testTag("detail_prev_photo_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = stringResource(R.string.cd_detail_prev_photo),
+                        tint = if (canPrev) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = currentPhoto.displayName.removeSuffix(".jpg"),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (hasMultiplePhotos) {
+                    Text(
+                        text = "${currentIndex + 1} / ${effectivePhotos.size}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("detail_photo_counter"),
+                    )
+                }
+            }
+
+            if (hasMultiplePhotos) {
+                IconButton(
+                    onClick = {
+                        if (canNext) {
+                            coroutineScope.launch {
+                                detailPagerState.animateScrollToPage(currentIndex + 1)
+                            }
+                        }
+                    },
+                    enabled = canNext,
+                    modifier = Modifier.testTag("detail_next_photo_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = stringResource(R.string.cd_detail_next_photo),
+                        tint = if (canNext) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
+                    )
+                }
+            }
 
             IconButton(
                 onClick = { showDeleteDialog = true },
@@ -288,23 +461,20 @@ fun PhotoDetailScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Stamped Photo Preview — tap anywhere or tap the pill to open full-screen zoomable viewer
+            // Swipeable Stamped Photo Preview — swipe left/right between photos, tap or pinch for full-screen zoom
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
-                    .clickable {
-                        openedFullScreenFromDetails = true
-                        showFullScreenPhoto = true
-                    }
                     .testTag("detail_photo_preview_card"),
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = Color.Black,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(380.dp)
                         .pointerInput(currentPhoto.id) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
@@ -322,22 +492,43 @@ fun PhotoDetailScreen(
                             }
                         },
                 ) {
-                    val previewRequest = remember(currentPhoto.id, currentPhoto.mediaUri) {
-                        ImageRequest.Builder(context)
-                            .data(currentPhoto.mediaUri)
-                            .size(1440)
-                            .precision(Precision.INEXACT)
-                            .allowRgb565(true)
-                            .crossfade(160)
-                            .memoryCacheKey("detail_preview_${currentPhoto.id}")
-                            .build()
+                    HorizontalPager(
+                        state = detailPagerState,
+                        beyondViewportPageCount = 1,
+                        pageSpacing = 12.dp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("detail_photo_pager"),
+                    ) { pageIndex ->
+                        val pagePhoto = effectivePhotos[pageIndex]
+                        val previewRequest = remember(pagePhoto.id, pagePhoto.mediaUri) {
+                            ImageRequest.Builder(context)
+                                .data(pagePhoto.mediaUri)
+                                .size(1440)
+                                .precision(Precision.INEXACT)
+                                .allowRgb565(true)
+                                .crossfade(140)
+                                .memoryCacheKey("detail_preview_${pagePhoto.id}")
+                                .build()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable {
+                                    openedFullScreenFromDetails = true
+                                    showFullScreenPhoto = true
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AsyncImage(
+                                model = previewRequest,
+                                contentDescription = stringResource(R.string.cd_photo_thumbnail),
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
-                    AsyncImage(
-                        model = previewRequest,
-                        contentDescription = stringResource(R.string.cd_photo_thumbnail),
-                        contentScale = ContentScale.FillWidth,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -435,23 +626,7 @@ fun PhotoDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = {
-                        val lat = currentPhoto.latitude
-                        val lng = currentPhoto.longitude
-                        if (lat != null && lng != null) {
-                            val label = Uri.encode(fullAddress.ifBlank { currentPhoto.displayName })
-                            val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($label)")
-                            val intent = Intent(Intent.ACTION_VIEW, geoUri)
-                            runCatching { context.startActivity(intent) }
-                                .onFailure {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.no_maps_app),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                        }
-                    },
+                    onClick = { openInMaps() },
                     enabled = hasCoords,
                     modifier = Modifier
                         .weight(1f)
@@ -551,14 +726,6 @@ fun PhotoDetailScreen(
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    if (currentPhoto.surveyNumber.isNotBlank()) {
-                        TelemetryRow(
-                            icon = Icons.Rounded.Tag,
-                            label = stringResource(R.string.survey_number_label),
-                            value = currentPhoto.surveyNumber,
-                        )
-                    }
 
                     if (fullAddress.isNotBlank()) {
                         TelemetryRow(
@@ -715,24 +882,120 @@ fun PhotoDetailScreen(
                     testTag = "export_share_external_option",
                     onClick = {
                         showExportSheet = false
-                        val shareIntent = PhotoShareExportHelper.buildShareIntent(context, currentPhoto)
-                        if (shareIntent != null) {
-                            runCatching {
-                                context.startActivity(
-                                    Intent.createChooser(shareIntent, "Share Geo Photo"),
-                                )
-                            }
+                        launchShare()
+                    },
+                )
+
+                if (hasCoords) {
+                    ExportOptionCard(
+                        icon = Icons.Rounded.Map,
+                        title = stringResource(R.string.detail_export_gis),
+                        subtitle = stringResource(R.string.detail_export_gis_desc),
+                        testTag = "export_gis_option",
+                        onClick = {
+                            showExportSheet = false
+                            showGisExportSheet = true
+                        },
+                    )
+                }
+
+                val bonusUnlocked = entitlements.hasBonusExportAccess()
+                ExportOptionCard(
+                    icon = Icons.Rounded.WorkspacePremium,
+                    title = stringResource(R.string.detail_export_bonus_report),
+                    subtitle = stringResource(
+                        if (bonusUnlocked) {
+                            R.string.detail_export_bonus_report_desc_unlocked
                         } else {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.detail_share_unavailable),
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            R.string.detail_export_bonus_report_desc_locked
+                        },
+                    ),
+                    testTag = "export_bonus_report_option",
+                    onClick = {
+                        showExportSheet = false
+                        if (bonusUnlocked) {
+                            GeoShotPremiumManager.consumeBonusExportCreditIfNeeded(context)
+                            PhotoShareExportHelper.shareVerificationReport(context, currentPhoto)
+                        } else {
+                            showRewardedExportDialog = true
                         }
                     },
                 )
             }
         }
+    }
+
+    if (showGisExportSheet) {
+        GisExportSheet(
+            photos = listOf(currentPhoto),
+            scopeLabel = fullAddress.ifBlank { currentPhoto.displayName.removeSuffix(".jpg") },
+            onDismiss = { showGisExportSheet = false },
+            onSaveToDevice = { request ->
+                showGisExportSheet = false
+                pendingGisSaveRequest = request
+                when (request.format) {
+                    GisExportFormat.KML -> saveKmlLauncher.launch(request.fileName)
+                    GisExportFormat.GPX -> saveGpxLauncher.launch(request.fileName)
+                }
+            },
+            onShareToGisApp = { request ->
+                showGisExportSheet = false
+                coroutineScope.launch {
+                    GisTrackExporter.launchShareSheet(
+                        context = context,
+                        photos = request.photos,
+                        format = request.format,
+                        documentTitle = request.documentTitle,
+                        fileName = request.fileName,
+                        includeTrack = request.includeTrack,
+                    ).onSuccess { count ->
+                        viewModel.notifyGisShared(request.format, count)
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            context,
+                            err.localizedMessage ?: "Unable to export GIS file",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+        )
+    }
+
+    if (showRewardedExportDialog) {
+        RewardedOfferDialog(
+            title = stringResource(R.string.rewarded_export_title),
+            rewardDescription = stringResource(R.string.rewarded_export_desc),
+            onWatchAd = {
+                showRewardedExportDialog = false
+                val hostActivity = generateSequence(context) { ctx ->
+                    (ctx as? ContextWrapper)?.baseContext
+                }.filterIsInstance<Activity>().firstOrNull()
+                AdManager.showRewardedAd(
+                    activity = hostActivity,
+                    onRewardEarned = {
+                        GeoShotPremiumManager.grantRewardedBonusExportUnlock(context)
+                        Toast.makeText(
+                            context,
+                            "Bonus GPS Verification Report unlocked for 24 hours!",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        PhotoShareExportHelper.shareVerificationReport(context, currentPhoto)
+                    },
+                    onUnavailable = { reason ->
+                        Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                    },
+                    onDismissedWithoutReward = {
+                        Toast.makeText(
+                            context,
+                            "Video closed early — watch to the end to unlock the bonus report.",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                )
+            },
+            onDismiss = { showRewardedExportDialog = false },
+        )
     }
 
     if (showDeleteDialog) {
@@ -744,7 +1007,16 @@ fun PhotoDetailScreen(
                 Button(
                     onClick = {
                         showDeleteDialog = false
-                        viewModel.deletePhoto(currentPhoto.id, onDeleted = onBack)
+                        val remaining = allPhotos.filterNot { it.id == currentPhoto.id }
+                        if (remaining.isNotEmpty()) {
+                            val currentIdx = allPhotos.indexOfFirst { it.id == currentPhoto.id }.coerceAtLeast(0)
+                            val nextPhoto = remaining[currentIdx.coerceAtMost(remaining.lastIndex)]
+                            viewModel.deletePhoto(currentPhoto.id) {
+                                activePhotoId = nextPhoto.id
+                            }
+                        } else {
+                            viewModel.deletePhoto(currentPhoto.id, onDeleted = onBack)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
