@@ -90,6 +90,9 @@
     <string name="cd_grid_toggle">Toggle composition grid</string>
     <string name="cd_import_photo">Import and stamp photo from gallery</string>
     <string name="cd_refresh_gps">Refresh GPS fix</string>
+    <string name="cd_viewfinder_compass_tape">Live compass bearing %1$s</string>
+    <string name="cd_viewfinder_coords_pill">Live GPS coordinates %1$s. Tap to switch decimal or DMS format</string>
+    <string name="cd_viewfinder_altitude_pill">Live altitude %1$s. Tap to switch meters or feet</string>
     <string name="cd_back">Navigate back</string>
     <string name="cd_photo_thumbnail">Captured geo-tagged photo</string>
     <string name="cd_full_photo_preview">Full screen geo-tagged photo</string>

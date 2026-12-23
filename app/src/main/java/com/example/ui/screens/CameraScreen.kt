@@ -146,6 +146,7 @@ import coil.size.Precision
 import coil.size.Scale
 import com.example.R
 import com.example.data.CameraFlashMode
+import com.example.data.CoordinateFormat
 import com.example.data.GpsPhotoEntity
 import com.example.data.GpsSignalQuality
 import com.example.data.GpsTelemetry
@@ -162,12 +163,14 @@ import com.example.ui.components.CameraFocusState
 import com.example.ui.components.CameraGridOverlay
 import com.example.ui.components.CameraPinchZoomHudBadge
 import com.example.ui.components.CameraTimestampSelectorBar
+import com.example.ui.components.CameraViewfinderCornerBrackets
 import com.example.ui.components.CameraZoomControlBar
 import com.example.ui.components.CameraZoomMath
 import com.example.ui.components.FocusModeStatusChip
 import com.example.ui.components.GpsAccuracyDetailCard
 import com.example.ui.components.GpsAccuracyIndicatorPill
 import com.example.ui.components.GpsDisabledPromptBanner
+import com.example.ui.components.LiveCameraTelemetryHud
 import com.example.ui.components.LiveStampOverlay
 import com.example.ui.theme.LocalGeoLensColors
 import com.example.viewmodel.GeoLensViewModel
@@ -935,6 +938,9 @@ fun CameraScreen(
                         .testTag("camera_touch_zoom_layer"),
                 )
 
+                // Precision optical corner brackets & subtle center reticle
+                CameraViewfinderCornerBrackets(modifier = Modifier.fillMaxSize())
+
                 // Optional 3x3 Framing Grid & Live Horizon Alignment Level
                 CameraGridOverlay(
                     visible = controls.showGrid,
@@ -1116,6 +1122,42 @@ fun CameraScreen(
                     GpsDisabledPromptBanner(
                         visible = !isGpsEnabled,
                         onTurnOnGps = { checkAndPromptEnableGps() },
+                    )
+
+                    // Live Viewfinder Telemetry HUD: Optical Compass Bearing Tape + Live GPS Coords + Altitude
+                    LiveCameraTelemetryHud(
+                        visible = isGpsEnabled &&
+                            !showGpsAccuracyCard &&
+                            !showFlashSelector &&
+                            !showMoreCameraTools,
+                        compact = isCompactLandscapeHeight,
+                        telemetryFlow = viewModel.liveTelemetry,
+                        hasLocationPermission = hasLocationPermission,
+                        isGpsEnabled = isGpsEnabled,
+                        coordinateFormat = stampConfig.coordinateFormat,
+                        unitSystem = stampConfig.unitSystem,
+                        onToggleCoordinateFormat = {
+                            if (controls.hapticFeedbackEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            val nextFormat = if (stampConfig.coordinateFormat == CoordinateFormat.DECIMAL) {
+                                CoordinateFormat.DMS
+                            } else {
+                                CoordinateFormat.DECIMAL
+                            }
+                            viewModel.setCoordinateFormat(nextFormat)
+                        },
+                        onToggleUnitSystem = {
+                            if (controls.hapticFeedbackEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            val nextUnit = if (stampConfig.unitSystem == UnitSystem.METRIC) {
+                                UnitSystem.IMPERIAL
+                            } else {
+                                UnitSystem.METRIC
+                            }
+                            viewModel.setUnitSystem(nextUnit)
+                        },
                     )
 
                     // Expandable GPS Accuracy Detail Panel (isolated telemetry scope)
